@@ -44,8 +44,29 @@ public class TaskResearchService {
         return requireSuccess(research.researchCapabilities());
     }
 
+    public byte[] sourceFile(String taskId, String runId, String sourceId) {
+        Map<String, Object> sources = getV2Sources(taskId, runId);
+        Map<?, ?> expected = sources.get("sources") instanceof List<?> values ? values.stream()
+                .filter(value -> value instanceof Map<?, ?> source && sourceId.equals(source.get("sourceId")))
+                .map(value -> (Map<?, ?>) value).findFirst().orElse(null) : null;
+        if (expected == null || !"arxiv".equals(expected.get("sourceKind"))) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "此研究中没有可读取的外部来源");
+        }
+        Map<String, Object> exported = requireSuccess(research.exportV2Source(runId, sourceId));
+        if (!(exported.get("source") instanceof Map<?, ?> source)) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "来源内容未返回");
+        }
+        for (String key : List.of("sourceId", "workId", "versionId", "contentHash")) {
+            if (!(expected.get(key) instanceof String identity) || identity.isBlank() || !identity.equals(source.get(key))) {
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "来源版本或内容身份不匹配");
+            }
+        }
+        byte[] pdf = "fulltext".equals(source.get("accessLevel")) ? ResearchSourcePdf.decode(source) : null;
+        if (pdf == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "尚未保存这篇论文的全文，可查看来源页面");
+        return pdf;
+    }
+
     public Map<String, Object> syncPublication(String taskId, String runId) {
-        requireV2Owner(taskId, runId);
         Map<String, Object> result = getV2(taskId, runId);
         Map<?, ?> state = (Map<?, ?>) result.get("task");
         Map<?, ?> report = state.get("report") instanceof Map<?, ?> value ? value : Map.of();
@@ -73,7 +94,8 @@ public class TaskResearchService {
         }
         Map<String, Object> result = tasks.addResearchSource(taskId, runId, sourceId, input, (Map<String, Object>) source);
         // Start ordinary PDF parsing after the task transaction has committed; never run AI analysis here.
-        if (materialProcessing != null && "fulltext".equals(source.get("accessLevel"))) {
+        if (materialProcessing != null && "fulltext".equals(source.get("accessLevel"))
+                && !Boolean.TRUE.equals(result.get("sourceAlreadyAdded"))) {
             materialProcessing.request(String.valueOf(result.get("paperId")), false);
         }
         return result;
@@ -159,6 +181,30 @@ public class TaskResearchService {
         return getV2Events(taskId, runId);
     }
 
+    public Map<String, Object> getActionReceiptUnified(String taskId, String runId, String requestId) {
+        requireV2Owner(taskId,runId);
+        if (requestId == null || requestId.isBlank() || requestId.length() > 256)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"操作请求标识无效");
+        Map<String,Object> result = requireSuccess(research.getV2ActionReceipt(runId,requestId));
+        if (!(result.get("receipt") instanceof Map<?,?> receipt)
+                || !runId.equals(receipt.get("runId")) || !taskId.equals(receipt.get("taskId"))
+                || !requestId.equals(receipt.get("requestId"))
+                || !(receipt.get("fingerprint") instanceof String fingerprint) || !fingerprint.matches("[0-9a-f]{64}")
+                || !(receipt.get("status") instanceof String)
+                || !List.of("pending","completed","failed").contains(receipt.get("status")))
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"研究操作回执身份无效");
+        if (!(receipt.get("matchingChildRuns") instanceof List<?> children))
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"研究操作子记录无效");
+        for (Object value : children) {
+            if (!(value instanceof Map<?,?> child) || !taskId.equals(child.get("taskId"))
+                    || !runId.equals(child.get("parentRunId"))
+                    || !(child.get("runId") instanceof String childId) || childId.isBlank())
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"研究操作子记录身份无效");
+        }
+        // Do not publish, bind a child, change a workspace revision or resume work.
+        return result;
+    }
+
     // === Internal scope-check endpoint for Python ===
     /**
      * Python calls this before each model/retrieval step to verify:
@@ -171,7 +217,7 @@ public class TaskResearchService {
     @SuppressWarnings("unchecked")
     public Map<String, Object> scopeCheck(String taskId, String runId, Map<String, Object> input) {
         Map<String, Object> workspace = tasks.get(taskId);
-        Map<String, Object> run = findRunByEitherId(taskId, runId);
+        Map<String, Object> run = findRunByEitherId(workspace, runId);
         String engine = resolveEngine(run);
         if (!ENGINE_V2.equals(engine)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "scope-check仅适用于v2研究运行");
@@ -253,7 +299,8 @@ public class TaskResearchService {
 
             List<Map<String, String>> currentVersions = buildMaterialVersions(currentMaterialIds);
             List<Map<String, String>> contexts;
-            try { contexts = buildContextMaterials(workspace, run.get("contextRefs")); }
+            try { contexts = buildContextMaterials(workspace, run.get("contextRefs"),
+                    run.get("parentContextRef") instanceof String ? 5 : 4); }
             catch (ResponseStatusException changed) { contexts = null; }
             String currentHash = contexts == null ? "revoked" : computeSnapshotHash(currentVersions, focusIds, policyMode, contexts);
             if (!currentHash.equals(expectedHash)) {
@@ -481,6 +528,15 @@ public class TaskResearchService {
             boolean found = ((List<?>) workspace.get("researchRuns")).stream()
                     .anyMatch(r -> r instanceof Map<?, ?> run && parentRunId.equals(run.get("runId")));
             if (!found) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "父运行不属于当前任务");
+            if (Boolean.TRUE.equals(input.get("freshContinuation"))) {
+                Map<String, Object> saved = requireSuccess(research.getV2ResearchTask(parentRunId));
+                Map<?, ?> state = saved.get("task") instanceof Map<?, ?> value ? value : Map.of();
+                Object expectedRun = input.get("expectedRunRevision");
+                if (!(expectedRun instanceof Number version) || version.doubleValue() != version.longValue()
+                        || !(state.get("runRevision") instanceof Number current)
+                        || version.longValue() != current.longValue())
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "父研究已更新，请刷新后重试");
+            }
         }
 
         // Fail-closed readiness check before creation: all materials must exist and be "ready"
@@ -500,7 +556,30 @@ public class TaskResearchService {
 
         // Build material versions with contentHash (SHA-256 of pdfBytes) as version identity
         List<Map<String, String>> materialVersions = buildMaterialVersions(resolvedMaterialIds);
-        List<Map<String, String>> contextMaterials = buildContextMaterials(workspace, input.get("contextRefs"));
+        Object contextRefs = input.get("contextRefs");
+        String parentContextRef = null;
+        String implicitParentContextRef = null;
+        if (parentRunId != null && Boolean.TRUE.equals(input.get("includeParentContext"))) {
+            if (contextRefs != null && !(contextRefs instanceof List<?>))
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "背景材料身份无效");
+            if (contextRefs instanceof List<?> refs && refs.size() > 4)
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "最多选择四份笔记或成果作为研究背景");
+            List<?> artifacts = workspace.get("artifacts") instanceof List<?> values ? values : List.of();
+            String latestId = "v2-research:" + parentRunId + ":latest:artifact";
+            boolean present = artifacts.stream().anyMatch(value -> value instanceof Map<?, ?> item
+                    && parentRunId.equals(item.get("sourceRunId")) && latestId.equals(item.get("id")));
+            if (present) {
+                parentContextRef = "artifact:" + latestId;
+                List<Object> refs = new ArrayList<>(contextRefs instanceof List<?> values ? values : List.of());
+                if (!refs.contains(parentContextRef)) {
+                    refs.add(parentContextRef);
+                    implicitParentContextRef = parentContextRef;
+                }
+                contextRefs = refs;
+            }
+        }
+        List<Map<String, String>> contextMaterials = buildContextMaterials(workspace, contextRefs,
+                parentContextRef != null ? 5 : 4);
 
         Map<String, Object> upstream = new LinkedHashMap<>();
         upstream.put("requestId", input.get("requestId"));
@@ -516,6 +595,11 @@ public class TaskResearchService {
         upstream.put("budgetProfile", budgetProfile);
         upstream.put("outputKind", outputKind);
         if (parentRunId != null) upstream.put("parentRunId", parentRunId);
+        if (parentContextRef != null) {
+            String ref = parentContextRef;
+            upstream.put("continuationContext", contextMaterials.stream()
+                    .filter(value -> ref.equals(value.get("ref"))).findFirst().orElseThrow());
+        }
         // Defer graph start until after Java persists run binding to avoid race
         upstream.put("deferStart", true);
 
@@ -560,6 +644,8 @@ public class TaskResearchService {
         run.put("parentRunId", parentRunId);
         run.put("snapshotHash", snapshotHash);
         run.put("contextRefs", contextMaterials.stream().map(value -> value.get("ref")).toList());
+        if (parentContextRef != null) run.put("parentContextRef", parentContextRef);
+        if (implicitParentContextRef != null) run.put("implicitParentContextRef", implicitParentContextRef);
         run.put("createdAt", Instant.now().toString());
 
         try {
@@ -614,7 +700,7 @@ public class TaskResearchService {
 
     private Map<String, Object> planV2(String taskId, String runId, Map<String, Object> input) {
         requireV2Owner(taskId, runId);
-        Map<String, Object> body = forwardBody(input, List.of("requestId", "expectedRunRevision", "plan"));
+        Map<String, Object> body = forwardBody(input, List.of("requestId", "expectedRunRevision", "planRevision", "plan"));
         return publishV2(taskId, runId, requireSuccess(research.planV2ResearchTask(runId, body)));
     }
 
@@ -622,7 +708,7 @@ public class TaskResearchService {
     private Map<String, Object> continueV2(String taskId, String runId, Map<String, Object> input) {
         requireV2Owner(taskId, runId);
         Map<String, Object> parentRun = findV2Run(taskId, runId);
-        if (input != null && input.containsKey("materialSelection")) {
+        if (input != null && (input.containsKey("materialSelection") || Boolean.TRUE.equals(input.get("freshContinuation")))) {
             Map<String, Object> fresh = new LinkedHashMap<>(input);
             fresh.put("parentRunId", runId);
             fresh.put("engineVersion", ENGINE_V2);
@@ -630,6 +716,15 @@ public class TaskResearchService {
             fresh.put("outputKind", parentRun.get("outputKind"));
             fresh.putIfAbsent("question", parentRun.get("question"));
             fresh.putIfAbsent("contextRefs", parentRun.getOrDefault("contextRefs", List.of()));
+            if (Boolean.TRUE.equals(input.get("freshContinuation"))) {
+                if (!input.containsKey("contextRefs") && parentRun.get("implicitParentContextRef") instanceof String implicit
+                        && fresh.get("contextRefs") instanceof List<?> refs)
+                    fresh.put("contextRefs", refs.stream().filter(value -> !implicit.equals(value)).toList());
+                List<?> papers = parentRun.get("paperIds") instanceof List<?> ids ? ids : List.of();
+                fresh.putIfAbsent("materialSelection", papers.isEmpty()
+                        ? Map.of("mode", "external_only") : Map.of("mode", "explicit", "materialIds", papers));
+                fresh.put("includeParentContext", true);
+            }
             return startV2(taskId, fresh);
         }
         Map<String, Object> body = forwardBody(input, List.of("requestId", "expectedRunRevision", "question", "budgetProfile", "sourcePolicy"));
@@ -779,7 +874,6 @@ public class TaskResearchService {
 
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("status", "success");
-        response.put("workspace", tasks.get(taskId));
         Map<String, Object> taskView = new LinkedHashMap<>();
         taskView.put("runId", runId);
         taskView.put("taskId", taskId);
@@ -810,13 +904,16 @@ public class TaskResearchService {
         // Publish terminal results
         String status = textOrNull(state.get("status"));
         String outcome = textOrNull(state.get("outcome"));
+        Map<String, Object> currentWorkspace = null;
         if (isTerminal(status) && state.get("report") instanceof Map<?, ?>) {
-            tasks.publishV2ResearchResult(taskId, runId, state);
+            currentWorkspace = tasks.publishV2ResearchResult(taskId, runId, state);
         }
         if (incomingRevision instanceof Number rev) {
-            tasks.updateV2RunRevision(taskId, runId, rev.longValue(), status, outcome);
+            currentWorkspace = tasks.updateV2RunRevision(taskId, runId, rev.longValue(), status, outcome);
         }
-        response.put("workspace", tasks.get(taskId));
+        // Both transactional mutations return the current locked projection.
+        // Reuse it rather than loading/deserializing the whole history again.
+        response.put("workspace", currentWorkspace != null ? currentWorkspace : tasks.get(taskId));
         return response;
     }
 
@@ -951,6 +1048,11 @@ public class TaskResearchService {
     @SuppressWarnings("unchecked")
     private Map<String, Object> findRunByEitherId(String taskId, String id) {
         Map<String, Object> workspace = tasks.get(taskId);
+        return findRunByEitherId(workspace, id);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> findRunByEitherId(Map<String, Object> workspace, String id) {
         if (!(workspace.get("researchRuns") instanceof List<?> runs)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "研究运行不属于当前任务");
         }
@@ -1072,8 +1174,12 @@ public class TaskResearchService {
 
     /** Notes and saved reports are user context, never direct paper evidence. */
     private List<Map<String, String>> buildContextMaterials(Map<String, Object> workspace, Object rawRefs) {
+        return buildContextMaterials(workspace, rawRefs, 4);
+    }
+
+    private List<Map<String, String>> buildContextMaterials(Map<String, Object> workspace, Object rawRefs, int maximum) {
         if (rawRefs == null) return List.of();
-        if (!(rawRefs instanceof List<?> refs) || refs.size() > 4)
+        if (!(rawRefs instanceof List<?> refs) || refs.size() > maximum)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "最多选择四份笔记或成果作为研究背景");
         List<Map<String, String>> output = new ArrayList<>();
         java.util.Set<String> seen = new java.util.HashSet<>();

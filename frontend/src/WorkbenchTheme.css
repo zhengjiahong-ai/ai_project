@@ -19,9 +19,7 @@ html[data-theme=dark] .unified-app {
 .unified-app button:disabled { cursor:default; opacity:.5; }
 .unified-app button:focus-visible,.unified-app summary:focus-visible,.unified-app input:focus-visible,.unified-app select:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .unified-header { gap:10px; padding:6px 16px; }
-.unified-layout-glyph { display:flex; gap:3px; width:26px; height:20px; padding:2px; border:1.5px solid currentColor; border-radius:3px; flex:none; }
-.unified-layout-glyph i { display:block; flex:1; background:currentColor; border-radius:1px; opacity:.55; }
-.unified-layout-glyph.layout-reader i:last-child,.unified-layout-glyph.layout-chat i:first-child { flex:.22; opacity:.12; }
+.unified-layout-glyph { display:block; width:26px; height:20px; flex:none; color:inherit; }
 .unified-layout-picker .workbench-popover-panel > button { gap:12px; }
 .unified-brand strong { font-size:14px; font-weight:650; }
 .unified-pane-head { min-height:48px; gap:8px; background:var(--panel-bg); font-size:13px; }
@@ -32,6 +30,8 @@ html[data-theme=dark] .unified-app {
 .unified-document-body,.unified-document-preview { max-width:760px; margin:0 auto; font-size:16px; line-height:1.7; }
 .workbench-document-heading { max-width:760px; margin:0 auto 18px; font-size:22px; line-height:1.4; font-weight:600; }
 .unified-document-body p { margin:10px 0; }
+/* Keep short row labels readable without disabling wrapping for long labels. */
+.unified-document-body .markdown-content table :is(th,td):first-child { min-width:7em; width:16%; }
 .unified-document-body h2,.unified-document-body h3 { margin:22px 0 10px; }
 .unified-document-body [data-critique-issue-id] { margin-top:24px; }
 .unified-document-body [data-critique-issue-id] > .markdown-content:first-child > p:first-child { margin-top:0; }
@@ -82,12 +82,13 @@ html[data-theme=dark] .unified-app {
 .workbench-composer-container.is-expanded .reader-chat-composer { flex:1; min-height:0; align-items:stretch; }
 .workbench-composer-container.is-expanded .reader-chat-composer textarea { height:100%!important; min-height:0; max-height:none; padding:8px 0; }
 .workbench-composer-container.is-expanded .chat-expand-input { top:16px; right:16px; }
-.workbench-composer-container.is-expanded.with-tools .workbench-composer-send { bottom:20px; right:20px; }
+
 .workbench-composer-container .chat-composer-context { width:auto; max-width:100%; max-height:116px; overflow:auto; border-radius:0; margin:6px 0!important; padding:0; white-space:normal; background:transparent; }
 .workbench-composer-container .chat-composer-context:empty { display:none; }
 .workbench-composer-container .unified-composer-context { padding:0; gap:6px; font-size:12px; }
 .workbench-composer-container .unified-composer-context > span { min-width:0; flex:1 1 100%; }
-.workbench-composer-container .chat-composer-tools { padding:0 38px 0 0; gap:4px; }
+.workbench-composer-footer { display:flex; align-items:flex-end; flex-wrap:wrap; gap:4px 8px; margin-top:8px; }
+.workbench-composer-container .chat-composer-tools { min-width:0; padding:0; gap:4px; }
 .workbench-composer-container .chat-composer-tools > button { min-height:32px; padding:4px 7px; background:transparent; }
 .workbench-composer-container .chat-composer-tools > button:hover { background:var(--panel-muted); }
 .workbench-composer-container .chat-composer-tools .workbench-popover-trigger { font-size:12px; }
@@ -118,9 +119,7 @@ html[data-theme=dark] .unified-app {
 .chat-function-option code { flex:none; font-size:11px; color:var(--text-muted); }
 .workbench-composer-container .chat-draft-chip { background:var(--accent-soft); color:var(--accent); padding:4px 7px; font-size:12px; }
 .workbench-composer-container .chat-draft-chip-label { max-width:150px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.workbench-composer-send { display:flex; justify-content:flex-end; align-items:center; gap:6px; margin-top:8px; }
-.workbench-composer-container.with-tools .workbench-composer-send { position:absolute; bottom:10px; right:10px; margin:0; }
-.workbench-composer-container.with-tools.is-generating .chat-composer-tools { padding-right:108px; }
+.workbench-composer-send { display:flex; flex:none; justify-content:flex-end; align-items:center; gap:6px; margin-left:auto; }
 .workbench-composer-container.with-tools .chat-composer-tools { min-height:34px; }
 .workbench-composer-send .reader-chat-send { width:34px; height:34px; border-radius:7px; background:var(--accent); color:var(--panel-bg); }
 .workbench-composer-container .chat-composer-menu { position:absolute; bottom:100%; left:0; right:0; z-index:25; margin:0 0 8px; max-height:min(280px,35dvh); border:1px solid var(--border-control); box-shadow:0 6px 20px #0002; }
@@ -155,7 +154,7 @@ html[data-theme=dark] .unified-app {
 .unified-translation-narrow span { flex:1; min-width:150px; }
 .unified-translation-narrow button { min-height:32px; padding:4px 7px; border-radius:6px; }
 .unified-translation-narrow button[aria-pressed=true] { background:var(--accent-soft); color:var(--accent); }
-@media(pointer:coarse) { .unified-app button:not(.reader-chat-send),.unified-app summary { min-height:44px; } .workbench-composer-container.with-tools .chat-composer-tools { min-height:44px; } .workbench-composer-container.with-tools .workbench-composer-send { bottom:12px; } }
+@media(pointer:coarse) { .unified-app button:not(.reader-chat-send),.unified-app summary { min-height:44px; } .workbench-composer-container.with-tools .chat-composer-tools { min-height:44px; } }
 @media(pointer:coarse) { .chat-expand-input { width:44px; height:44px; } .workbench-composer-container .reader-chat-composer textarea { padding-right:44px; } .workbench-composer-container.is-expanded .reader-chat-composer textarea { padding-right:0; } .chat-expanded-heading { padding-right:44px; } .workbench-composer-container.is-expanded .chat-composer-menu { bottom:78px; } }
 .document-action-dialog { width:min(440px,100%); overflow:auto; gap:16px; }
 .document-action-dialog h2 { margin:0; font-size:18px; font-weight:600; }
@@ -170,8 +169,39 @@ html[data-theme=dark] .unified-app {
 .unified-learning-question-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:8px 0; font-size:12px; }
 .unified-learning-question-actions > button { border:1px solid var(--border-subtle); padding:6px 10px; border-radius:6px; }
 .unified-learning-question-actions > button:first-child { color:var(--accent); background:var(--accent-soft); }
-.chat-next-steps { margin-top: 6px; font-size: 12px; color: var(--text-secondary); }
-.chat-next-steps > summary { cursor: pointer; width: fit-content; padding: 2px 4px; }
-.chat-next-steps > div { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 6px; }
-.chat-next-steps button { border: 1px solid var(--border-subtle); border-radius: 8px; padding: 5px 8px; background: transparent; }
+.chat-next-steps { flex:none; font-size:12px; color:var(--text-secondary); }
+.workbench-composer-footer .workbench-popover-trigger { display:flex; align-items:center; gap:5px; min-height:34px; padding:4px 6px; white-space:nowrap; }
+.chat-next-steps .workbench-popover-panel { width:280px; }
 .unified-execution-reason { color: var(--text-secondary); font-size: 12px; }
+
+/* Retained learning records share the document reading column. */
+.unified-learning-detail { max-width:760px; margin:0 auto; font-size:15px; line-height:1.75; }
+.unified-document:has(> .unified-learning-detail) > .unified-document-toolbar { max-width:760px; margin:0 auto 20px; }
+.learning-record-heading { padding-bottom:20px; border-bottom:1px solid var(--border-subtle); }
+.learning-record-state { display:inline-block; margin:0 0 10px; padding:3px 9px; border-radius:6px; background:var(--panel-muted); color:var(--text-secondary); font-size:12px; }
+.learning-record-heading h1 { margin:0; font-size:21px; line-height:1.45; font-weight:600; overflow-wrap:anywhere; }
+.learning-record-notice { margin:10px 0 0; font-size:13px; color:var(--text-secondary); }
+.learning-record-goal { margin-top:18px; padding:12px 14px; border-left:3px solid var(--accent); background:var(--panel-muted); border-radius:0 6px 6px 0; }
+.learning-record-goal h2 { margin:0 0 6px; font-size:12px; font-weight:600; color:var(--text-secondary); }
+.learning-record-goal .markdown-content > :first-child { margin-top:0; }
+.learning-record-goal .markdown-content > :last-child { margin-bottom:0; }
+.unified-learning-detail > section { margin-top:24px; }
+.learning-question-heading { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px; }
+.unified-learning-detail .learning-question-heading h3 { margin:0; font-size:16px; }
+.unified-learning-detail-status { display:inline-block; padding:2px 8px; border:1px solid var(--border-subtle); border-radius:5px; font-size:12px; line-height:1.5; color:var(--text-secondary); background:var(--panel-muted); }
+.unified-learning-detail-status[data-status=demonstrated] { color:var(--success); }
+.unified-learning-detail .unified-learning-record-turn { margin-top:18px; }
+.unified-learning-detail .unified-learning-record-turn h3 { margin-top:18px; font-size:13px; color:var(--text-secondary); }
+/* A stable action row and readable excerpt for each evidence item. */
+.unified-document > .reader-chat-citations { max-width:760px; margin:20px auto 0; }
+.unified-app .reader-chat-citations > summary { padding:8px 0; font-size:12px; color:var(--text-secondary); }
+.unified-app .source-list { margin-top:8px; }
+.unified-app .source-list-item { padding:6px 0; }
+.unified-app .source-list-item + .source-list-item { margin-top:0; border-top:1px solid var(--border-subtle); }
+.source-list-number { display:none; }
+.unified-app .source-list-number { display:inline-flex; align-items:center; justify-content:center; width:22px; flex:none; font-size:12px; color:var(--text-muted); font-variant-numeric:tabular-nums; }
+.unified-app .source-list-actions { gap:4px 8px; }
+.unified-app .source-list-actions :is(.source-link-chip,.source-list-toggle) { display:inline-flex; align-items:center; gap:5px; min-height:32px; padding:5px 8px; border:0; border-radius:6px; background:transparent; color:var(--text-secondary); font-size:12px; line-height:1.5; font-weight:500; }
+.unified-app .source-list-actions :is(.source-link-chip,.source-list-toggle):hover { background:var(--accent-soft); color:var(--accent); }
+.unified-app .source-list-excerpt { margin:6px 0 4px 30px; padding:12px; border-radius:6px; font-size:13px; line-height:1.75; overflow-wrap:anywhere; }
+@media(pointer:coarse) { .unified-app .source-list-actions :is(.source-link-chip,.source-list-toggle) { min-height:44px; } }

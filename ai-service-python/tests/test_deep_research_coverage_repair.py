@@ -19,6 +19,81 @@ def _camera_claims():
     ]
 
 
+def test_scoped_repair_preserves_a_covered_claim_used_as_review_context():
+    calculation = _claim('calculation', ['compute'], 'Predict and sort the two coordinates.')
+    limit = _claim('limit', ['scope'], 'Uniform marginals do not establish a uniform joint distribution.')
+    claims = [calculation, limit]
+    bindings = [{'claimId': claim['claimId']} for claim in claims]
+    audit = {'status': 'checked', 'requestCoverageContractVersion': 5,
+             'gaps': [{'obligationId': 'compute', 'question': 'How is the loss computed?'},
+                      {'obligationId': 'answer_scope', 'question': 'Explain loss and scope.', 'wholeQuestion': True}],
+             'verdicts': [{'obligationId': oid, 'bindings': bindings} for oid in ('compute', 'answer_scope')]}
+    verified = {'accepted': claims, 'rejected': []}
+    old = prepare_coverage_repair({'claims': claims}, verified, audit, prioritize_specific=True)
+    assert old['accepted'] == []
+    scoped = prepare_coverage_repair({'claims': claims}, verified, audit,
+                                    prioritize_specific=True, prefer_bound_claims=True)
+    assert scoped['accepted'] == [limit]
+    assert [row['claimId'] for row in scoped['rejected']] == ['calculation']
+
+
+def test_beginner_gap_repairs_only_the_measured_lead():
+    claims = [_claim('lead', ['example'], 'Matched measurements.'),
+              _claim('boundary', ['scope'], 'No direct cross-paper ranking.'),
+              _claim('mechanism', ['mechanism'], 'Pruning removes selected elements.')]
+    excerpt = '向初学者比较原始表示与压缩后部署的取舍'
+    gap = {'obligationId': 'answer_scope', 'wholeQuestion': True,
+           'question': excerpt + '。再列出比较表。', 'missingRequestExcerpt': excerpt}
+    audit = {'status': 'checked', 'requestCoverageContractVersion': 5, 'gaps': [gap],
+             'verdicts': [{'obligationId': 'answer_scope',
+                           'bindings': [{'claimId': c['claimId']} for c in claims]}]}
+    verification = {'accepted': claims, 'rejected': []}
+    scoped = prepare_coverage_repair({'claims': claims}, verification, audit,
+                                    prioritize_specific=True, bound_comparison_targets=True,
+                                    beginner_lead_claim_id='lead')
+    assert [row['claimId'] for row in scoped['accepted']] == ['boundary', 'mechanism']
+    assert scoped['rejected'] == [{'claimId': 'lead', 'reason': 'answer_incomplete',
+                                   'missingQuestions': [excerpt], 'beginnerLeadRepair': True}]
+    for value in (None, '说明为什么不能直接比较FPS'):
+        other = {**audit, 'gaps': [{**gap, 'missingRequestExcerpt': value}]}
+        unscoped = prepare_coverage_repair({'claims': claims}, verification, other,
+                                          prioritize_specific=True, bound_comparison_targets=True,
+                                          beginner_lead_claim_id='lead')
+        assert unscoped['accepted'] == []
+
+
+def test_beginner_term_gap_repairs_only_mechanism_cells_that_use_the_terms():
+    claims = [_claim('lead', ['example'], '向量量化后的测试结果。'),
+              _claim('left', ['mechanism'], '球谐系数描述颜色。'),
+              _claim('right', ['mechanism'], '球谐系数、蒸馏和向量量化。'),
+              _claim('cost', ['cost'], '向量量化处理成本。')]
+    report = {'claims': claims, 'comparisonCells': {'layout': [
+        {'axisTitle': '表示与压缩机制', 'claimIds': ['left']},
+        {'axisTitle': '表示与压缩机制', 'claimIds': ['right']},
+        {'axisTitle': '额外处理成本', 'claimIds': ['cost']},
+    ]}}
+    excerpt = '向初学者比较原始表示与压缩后部署的取舍'
+    gap = {'obligationId': 'answer_scope', 'wholeQuestion': True, 'question': excerpt,
+           'missingRequestExcerpt': excerpt}
+    audit = {'status': 'checked', 'requestCoverageContractVersion': 5, 'gaps': [gap], 'diagnosticErrors': [],
+             'wholeQuestionDiagnostic': {'requestExcerpt': excerpt,
+                 'missingAnswerElement': '球谐系数、蒸馏和向量量化等核心术语缺少面向初学者的解释。'}}
+    verification = {'accepted': claims, 'rejected': []}
+    kwargs = dict(prioritize_specific=True, bound_comparison_targets=True, beginner_lead_claim_id='lead')
+    routed = prepare_coverage_repair(report, verification, audit, beginner_term_repair=True, **kwargs)
+    assert [row['claimId'] for row in routed['accepted']] == ['lead', 'cost']
+    left, right = routed['rejected']
+    assert left['claimId'] == 'left' and '球谐系数' in left['missingQuestions'][1]
+    assert '向量量化' not in left['missingQuestions'][1]
+    assert right['claimId'] == 'right' and '球谐系数、蒸馏、向量量化' in right['missingQuestions'][1]
+    assert not any('beginnerLeadRepair' in row for row in routed['rejected'])
+    assert prepare_coverage_repair(report, verification, audit, beginner_term_repair=True,
+                                   **{**kwargs, 'beginner_lead_claim_id': None}) == routed
+    assert prepare_coverage_repair(report, verification, audit, **kwargs)['rejected'][0]['claimId'] == 'lead'
+    invalid = {**audit, 'wholeQuestionDiagnostic': {**audit['wholeQuestionDiagnostic'], 'requestExcerpt': '其他问题'}}
+    assert prepare_coverage_repair(report, verification, invalid, beginner_term_repair=True, **kwargs)['rejected'][0]['claimId'] == 'lead'
+
+
 def test_merge_initial_conflicting_identity_stays_rejected():
     claim = _claim('c', ['o'], 'ambiguous')
     initial = {'accepted': [claim], 'rejected': [{'claimId': 'c', 'reason': 'failed'}]}
@@ -44,7 +119,43 @@ def test_merge_conflicting_revision_preserves_unambiguous_previous_acceptance():
     assert result == initial
 
 
+def test_failed_revision_preserves_both_draft_and_current_failure_without_mutation():
+    initial = {'accepted': [], 'rejected': [{'claimId': 'c6', 'reason': 'semantic_unresolved',
+        'detail': 'Original subset is unconfirmed', 'missingQuestions': ['Select concrete data']}]}
+    checked = {'accepted': [], 'rejected': [{'claimId': 'c6', 'reason': 'semantic_unresolved',
+        'detail': 'DA_MISSING'}]}
+    before = copy.deepcopy((initial, checked))
+    result = merge_verified_revisions(initial, checked)
+    assert result['rejected'][0]['detail'] == 'Original subset is unconfirmed'
+    assert result['rejected'][0]['revisionRejection'] == checked['rejected'][0]
+    assert (initial, checked) == before
+    result['rejected'][0]['revisionRejection']['detail'] = 'edited'
+    assert checked['rejected'][0]['detail'] == 'DA_MISSING'
+
+
+def test_ambiguous_revision_failures_do_not_overwrite_history():
+    initial = {'accepted': [], 'rejected': [{'claimId': 'c', 'reason': 'original'}]}
+    checked = {'accepted': [], 'rejected': [{'claimId': 'c', 'reason': 'one'},
+        {'claimId': 'c', 'reason': 'two'}, {'claimId': 'unknown', 'reason': 'unknown'}]}
+    assert merge_verified_revisions(initial, checked) == initial
+
+
 class PrepareCoverageRepairTests(unittest.TestCase):
+    def test_empty_completion_slot_does_not_steal_gap_from_existing_method_claim(self):
+        method = {**_claim('method', ['mechanism'], 'Incomplete intervention definition.'),
+                  'kind': 'proposal', 'designRole': 'groups'}
+        slot = {'claimId': 'data_slot', 'text': '', 'kind': 'proposal', 'designRole': 'data',
+                'obligationIds': ['mechanism', 'data_availability']}
+        verification = {'accepted': [method], 'rejected': [{'claimId': 'data_slot',
+                        'reason': 'missing_design_deliverable'}]}
+        audit = {'gaps': [{'obligationId': 'mechanism', 'question': 'Define the intervention score.'}],
+                 'verdicts': [{'obligationId': 'mechanism', 'bindings': [{'claimId': 'method'}]}]}
+        result = prepare_coverage_repair({'claims': [method, slot]}, verification, audit)
+        assert result['accepted'] == []
+        rejected = {row['claimId']: row for row in result['rejected']}
+        assert rejected['method']['missingQuestions'] == ['Define the intervention score.']
+        assert 'missingQuestions' not in rejected['data_slot']
+
     def test_existing_failed_target_prevents_rewriting_all_shared_obligation_claims(self):
         claims = [_claim('good', ['shared'], 'Known supported result'),
                   _claim('bad', ['shared'], 'Incomplete proposed method')]
@@ -342,3 +453,31 @@ class MergeVerifiedRevisionsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_missing_joint_comparison_does_not_withhold_unrelated_verified_local_fact():
+    from services.deep_research.coverage_repair import prepare_coverage_repair
+    claim={'claimId':'metrics','kind':'reported','text':'有来源的单论文结果。','obligationIds':['local']}
+    report={'claims':[claim]};verification={'accepted':[claim],'rejected':[]}
+    audit={'status':'checked','requestCoverageContractVersion':5,'diagnosticErrors':[],
+           'gaps':[{'obligationId':'joint','question':'这些条件能否比较？'}],'verdicts':[]}
+    snapshot=copy.deepcopy((report,verification,audit))
+    legacy=prepare_coverage_repair(report,verification,audit)
+    scoped=prepare_coverage_repair(report,verification,audit,bound_comparison_targets=True)
+    assert legacy['rejected'] and not legacy['accepted']
+    assert scoped['accepted']==[claim] and not scoped['rejected']
+    assert (report,verification,audit)==snapshot  # The missing answer stays missing in its audit.
+    audit['gaps'][0]['obligationId']='local'
+    assert prepare_coverage_repair(report,verification,audit,bound_comparison_targets=True)['rejected']
+
+
+def test_structurally_missing_joint_conclusion_does_not_repurpose_bound_paper_cell():
+    from services.deep_research.coverage_repair import prepare_coverage_repair
+
+    cell = {'claimId':'cell', 'kind':'reported', 'text':'单篇论文的证据。', 'obligationIds':['joint']}
+    joint = {'claimId':'joint-draft', 'kind':'inference', 'text':'尚未支持的比较结论。', 'obligationIds':['joint']}
+    verification = {'accepted':[cell], 'rejected':[{'claimId':'joint-draft', 'reason':'semantic_unresolved'}]}
+    audit = {'gaps':[{'obligationId':'joint', 'question':'比较两个条件', 'missingJointConclusion':True}],
+             'verdicts':[{'obligationId':'joint', 'bindings':[{'claimId':'cell'}]}]}
+    assert prepare_coverage_repair({'claims':[cell, joint]}, verification, audit,
+                                   bound_comparison_targets=True) == verification

@@ -469,11 +469,13 @@ def merge_budget_counters(current: dict[str, Any], delta: dict[str, Any]) -> dic
     return merged
 
 
-def check_budget_limits(budget: dict[str, Any]) -> str | None:
+def check_budget_limits(budget: dict[str, Any], *, allow_released_reserve=True) -> str | None:
     """Return the exhausted counter name or ``None`` when within limits."""
     token_reserve = int(budget.get('reserveTokens') or 0)
     token_maximum = int(budget.get('maxTokens') or 0)
-    if token_reserve and token_maximum and int(budget.get('normalTokens') or 0) > max(0, token_maximum - token_reserve):
+    from services.deep_research.finalization_pool import released_reserve_tokens
+    released = released_reserve_tokens(budget) if allow_released_reserve else 0
+    if token_reserve and token_maximum and int(budget.get('normalTokens') or 0) > max(0, token_maximum - token_reserve + released):
         return 'normalTokens'
     reserve = int(budget.get("reserveModelCalls") or 0)
     normal = int(budget.get("modelCalls") or 0)
@@ -504,22 +506,29 @@ def check_budget_limits(budget: dict[str, Any]) -> str | None:
     return None
 
 
-def check_exploration_headroom(budget: dict[str, Any], node: str) -> tuple[str, int, int] | None:
-    """Keep one normal call and its token allowance for bounded claim repair.
+def check_exploration_headroom(budget: dict[str, Any], node: str, *,
+                               completion_calls: int = 0) -> tuple[str, int, int] | None:
+    """Keep repair capacity and the staged comparison's minimum call budget.
 
     Applied to the proposed reservation, inside the repository transaction.
     This is an earlier exploration stop, never an increase to the total budget.
     """
     if node not in {'extract', 'assess_relevance'}:
         return None
-    calls = max(0, int(budget.get('maxModelCalls') or 0) - int(budget.get('reserveModelCalls') or 0))
+    maximum = int(budget.get('maxModelCalls') or 0)
+    if maximum > 0 and completion_calls:
+        exploration_limit = max(0, maximum - completion_calls)
+        proposed = int(budget.get('modelCalls') or 0) + int(budget.get('reservedModelCalls') or 0)
+        if proposed > exploration_limit:
+            return ('comparisonExplorationCalls', exploration_limit, proposed)
+    calls = max(0, maximum - int(budget.get('reserveModelCalls') or 0))
     if calls > 1 and int(budget.get('modelCalls') or 0) > calls - 1:
         return ('explorationModelCalls', calls - 1, int(budget.get('modelCalls') or 0))
     tokens = max(0, int(budget.get('maxTokens') or 0) - int(budget.get('reserveTokens') or 0))
     # Match the full repair request envelope, not just its output allowance.
     # Small custom budgets still retain exploration capacity.
     from services.deep_research.repair_budget import repair_exploration_headroom
-    headroom = repair_exploration_headroom(tokens)
+    headroom = repair_exploration_headroom(tokens,budget.get('explorationAllocationVersion'))
     if tokens and int(budget.get('normalTokens') or 0) > tokens - headroom:
         return ('explorationTokens', tokens - headroom, int(budget.get('normalTokens') or 0))
     return None

@@ -36,6 +36,31 @@ def test_batch_saves_calls_without_mixing_paper_locations_or_hashes(tmp_path):
     assert invoke.call_count == 1
 
 
+@pytest.mark.parametrize('authorized', [True, False])
+def test_live_snapshot_is_checked_once_before_extracting_and_denial_stops_send(tmp_path, authorized):
+    from services.deep_research.contracts import DeepResearchError
+    repo, reads = setup(tmp_path)
+    class SnapshotScope:
+        def __init__(self):
+            self.checks = []
+        def __call__(self, *args):
+            pytest.fail('Use the authoritative batch snapshot check')
+        def validate_materials(self, run_id, materials):
+            self.checks.append((run_id, materials))
+            return authorized
+    scope = SnapshotScope()
+    invoke = Mock(return_value={'content': '[]'})
+    node = make_batched_extract_node(invoke, make_evidence, scope, repo.update_run)
+    if authorized:
+        node({'run_id': 'r'})
+        invoke.assert_called_once()
+    else:
+        with pytest.raises(DeepResearchError, match='范围核对未通过'):
+            node({'run_id': 'r'})
+        invoke.assert_not_called()
+    assert scope.checks == [('r', ['p0', 'p1', 'p2'])]
+
+
 def test_batch_stores_original_span_after_whitespace_only_recovery(tmp_path):
     repo, reads = setup(tmp_path)
     original = reads[0]['pages'][0]['text'].replace('complete result', 'complete\nresult')
@@ -183,7 +208,7 @@ def test_small_answer_shares_call_but_preserves_each_claims_evidence_scope():
     assert len(result) == 3 and len(prompts) == 1
     prompt = prompts[0]
     supplied = json.loads(prompt.split('Claims:\n', 1)[1].split('\n\nEvidence:', 1)[0])
-    wire_evidence = json.loads(prompt.split('Evidence:\n', 1)[1].split('\n\nReturn JSON', 1)[0])
+    wire_evidence = json.loads(prompt.split('Evidence:\n', 1)[1].split('\n\nReturn JSON', 1)[0])['evidence']
     assert all(len(c['evidenceRefs']) == 1 for c in supplied)
     refs = [c['evidenceRefs'][0] for c in supplied]
     assert len(set(refs)) == 3
@@ -237,7 +262,9 @@ def test_verifier_receives_literal_context_and_source_scope():
     prompt = invoke.call_args.kwargs['prompt']
     supplied = json.loads(prompt.split('Claims:\n', 1)[1].split('\n\nEvidence:', 1)[0])
     assert len(supplied[0]['evidenceRefs']) == 1
-    received = json.loads(prompt.split('Evidence:\n', 1)[1].split('\n\nReturn JSON', 1)[0])[supplied[0]['evidenceRefs'][0]]
+    view = json.loads(prompt.split('Evidence:\n', 1)[1].split('\n\nReturn JSON', 1)[0])
+    received = view['evidence'][supplied[0]['evidenceRefs'][0]]
+    assert view['sources'][received['source']]['sourceTitle'] == 'Example paper'
     assert received['sourceContext']['before'] == 'Synthetic dataset, supplementary results. '
     assert received['sourceContext']['after'] == ''
     assert received['location'] == {'section': 'Supplement'}

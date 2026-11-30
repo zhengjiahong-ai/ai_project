@@ -50,7 +50,9 @@ def test_repair_can_use_acquired_same_version_passage_but_must_reverify():
     revised = dict(original, text='视锥内根据方向和距离预测属性。', evidenceRefs=['E2'],
                    obligationIds=['invented'])
     def invoke(prompt):
-        assert '"c": ["E1", "E2"]' in prompt
+        permissions = json.JSONDecoder().raw_decode(prompt.split(
+            'Allowed evidence IDs per claim (candidate permissions, not proof of support):\n', 1)[1])[0]
+        assert permissions['c'] == ['E1', 'E2']
         return {'content': json.dumps([revised])}
     result = repair_rejected({'claims': [original]}, {'rejected': [{'claimId': 'c'}]},
                              evidence, '说明机制', invoke, json.loads)
@@ -87,7 +89,9 @@ def test_repair_cannot_cite_candidate_omitted_by_prompt_byte_limit():
                 dict(base, evidenceId='huge', quote='x' * 25000)]
     def invoke(prompt):
         assert 'x' * 1000 not in prompt
-        assert '"c": ["E1"]' in prompt
+        permissions = json.JSONDecoder().raw_decode(prompt.split(
+            'Allowed evidence IDs per claim (candidate permissions, not proof of support):\n', 1)[1])[0]
+        assert permissions['c'] == ['E1']
         return {'content': json.dumps([dict(original, evidenceRefs=['huge'])])}
     assert repair_rejected({'claims': [original]}, {'rejected': [{'claimId': 'c'}]},
                            evidence, '', invoke, json.loads) == []
@@ -123,7 +127,9 @@ def test_repair_short_ids_restore_claim_and_cell_identity_without_mutating_input
     evidence = [{'evidenceId': 'ev_full_identity', 'quote': 'FPS 200'}]
     def invoke(prompt):
         assert '"evidenceRefs": ["E1"]' in prompt
-        assert '"value":"200"' in prompt
+        # Check the actual source/claim, not a coincidentally matching number in
+        # the generic table-binding schema (this fixture has no table source).
+        assert 'FPS 200' in prompt
         return {'content': json.dumps([{**original, 'evidenceRefs': ['E1'], 'tableBindings': [
             {'evidenceId': 'E1', 'rowNumber': 1, 'groupIndex': 0, 'metric': 'FPS', 'value': '200'}]}])}
     revised = repair_rejected({'claims': [original]}, {'rejected': [{'claimId': 'c'}]}, evidence, '', invoke, json.loads)
@@ -131,6 +137,66 @@ def test_repair_short_ids_restore_claim_and_cell_identity_without_mutating_input
     assert revised[0]['tableBindings'][0]['evidenceId'] == 'ev_full_identity'
     assert original == {'claimId': 'c', 'kind': 'reported', 'text': 'FPS 200', 'evidenceRefs': ['ev_full_identity']}
     assert evidence == [{'evidenceId': 'ev_full_identity', 'quote': 'FPS 200'}]
+
+
+def test_repair_table_fields_remain_explicit_in_active_output_shape():
+    from services.deep_research.repair import _prepare_repair
+    original = {'claimId': 'c', 'kind': 'reported', 'text': 'PSNR 28.50', 'evidenceRefs': ['e'],
+                'tableBindings': [{'evidenceId': 'e', 'rowNumber': 7, 'groupIndex': 0,
+                                   'metric': 'PSNR', 'value': '28.50'}]}
+    prepared = _prepare_repair({'claims': [original]}, {'rejected': [{'claimId': 'c'}]},
+                               [{'evidenceId': 'e', 'quote': 'source'}], '核对，100字以内')
+    active = prepared['prompt'].split('ACTIVE OUTPUT TARGETS FOR THIS REQUEST ONLY:\n')[1].splitlines()[0]
+    assert json.loads(active)[0]['tableBindings'] == []
+    assert 'ALL revised and accepted text plus conditions together' in prepared['prompt']
+    assert 'conditions={}' in prepared['prompt']
+
+
+def test_oversized_repair_does_not_discard_other_verifiable_target_or_skip_verification():
+    originals = [{'claimId': identity, 'kind': 'reported', 'text': 'bad', 'evidenceRefs': ['e']}
+                 for identity in ['large', 'small']]
+    evidence = [{'evidenceId': 'e', 'quote': 'Known result.', 'verification': {'literal': 'passed'}}]
+    revisions = [dict(originals[0], text='x' * 101), dict(originals[1], text='Known result.')]
+    states = []
+    result = repair_rejected({'claims': originals},
+        {'accepted': [], 'rejected': [{'claimId': c['claimId']} for c in originals]}, evidence,
+        '100字以内', lambda _: {'content': json.dumps(revisions)}, json.loads, checkpoint=states.append)
+    assert [c['claimId'] for c in result] == ['small']
+    assert states[-1]['omittedForLength'] == ['large']
+    assert len(states[-1]['results']['0']) == 2  # Both raw revisions preserved.
+    assert not verify_claims(result, evidence)['accepted']
+    assert verify_claims(result, evidence, lambda *_: [{'claimId': 'small', 'status': 'passed'}])['accepted']
+
+
+def test_repair_length_budget_includes_already_accepted_and_prior_kept_targets():
+    originals = [{'claimId': identity, 'kind': 'reported', 'text': 'bad', 'evidenceRefs': ['e']}
+                 for identity in ['first', 'second']]
+    revisions = [dict(c, text='a' * 40) for c in originals]
+    check = {'accepted': [{'claimId': 'accepted', 'text': 'b' * 30}],
+             'rejected': [{'claimId': c['claimId']} for c in originals]}
+    result = repair_rejected({'claims': originals}, check, [{'evidenceId': 'e', 'quote': 'x'}],
+        '100字以内', lambda _: {'content': json.dumps(revisions)}, json.loads)
+    assert [c['claimId'] for c in result] == ['first']
+
+
+def test_short_repair_receives_remaining_allowance_and_accepted_factual_content():
+    accepted = {'claimId': 'training', 'kind': 'reported', 'text': '已回答的训练机制。',
+                'conditions': {'范围': '作者的直观示例'}, 'evidenceRefs': ['e']}
+    original = {'claimId': 'motivation', 'kind': 'reported', 'text': '待修订动机。',
+                'evidenceRefs': ['e']}
+    from services.deep_research.answer_constraints import answer_character_count
+    remaining = 100 - answer_character_count({'claims': [accepted]})
+    prompts = []
+    def invoke(prompt):
+        prompts.append(prompt)
+        assert f'fit remaining={remaining}' in prompt
+        assert '已回答的训练机制。' in prompt and '作者的直观示例' in prompt
+        return {'content': json.dumps([{**original, 'text': '更短的有依据动机。'}])}
+    revised = repair_rejected({'claims': [original, accepted]},
+        {'accepted': [accepted], 'rejected': [{'claimId': 'motivation'}]},
+        [{'evidenceId': 'e', 'quote': 'Evidence.'}], '100字以内', invoke, json.loads)
+    assert len(prompts) == 1 and [c['claimId'] for c in revised] == ['motivation']
+    assert not verify_claims(revised, [])['accepted']
 
 
 def test_repair_rejects_length_finish_even_if_partial_content_is_valid_json():
@@ -205,9 +271,11 @@ def test_capacity_rejects_before_clock_starts_and_does_not_queue_executor(tmp_pa
     try:
         facade._start_execution('a')
         assert entered.wait(2)
-        with pytest.raises(DeepResearchError) as error:
-            facade._action_resume('b', repo.require_run('b')['runRevision'], {})
-        assert error.value.code == 'execution_capacity'
+        before_revision = repo.require_run('b')['runRevision']
+        deferred = facade._action_resume('b', before_revision, {})
+        assert deferred['resumeDeferred']['reason'] == 'execution_capacity'
+        assert deferred['runRevision'] > before_revision
+        assert 'resume' in deferred['allowedActions']
         assert repo.require_run('b')['status'] == 'queued'
         assert not repo.require_run('b').get('startedAt')
         assert set(facade._active_futures) == {'a'}
@@ -216,6 +284,7 @@ def test_capacity_rejects_before_clock_starts_and_does_not_queue_executor(tmp_pa
         worker.result(timeout=3)
         facade._action_resume('b', repo.require_run('b')['runRevision'], {})
         assert repo.require_run('b')['status'] == 'running'
+        assert 'resumeDeferred' not in repo.require_run('b')['state']
     finally:
         release.set()
         facade.shutdown()

@@ -143,6 +143,12 @@ public class TaskWorkspaceController {
         return research.getSourcesUnified(id, runId);
     }
 
+    @GetMapping("/{id}/research/{runId}/actions/{requestId}")
+    public Map<String,Object> getResearchActionReceipt(@PathVariable String id, @PathVariable String runId,
+            @PathVariable String requestId) {
+        return research.getActionReceiptUnified(id,runId,requestId);
+    }
+
     @GetMapping("/{id}/research/capabilities")
     public Map<String, Object> researchCapabilities(@PathVariable String id) {
         return research.capabilities(id);
@@ -157,6 +163,16 @@ public class TaskWorkspaceController {
     public Map<String, Object> addResearchSource(@PathVariable String id, @PathVariable String runId,
             @PathVariable String sourceId, @RequestBody Map<String, Object> input) {
         return research.addSource(id, runId, sourceId, input);
+    }
+
+    @GetMapping("/{id}/research/{runId}/sources/{sourceId}/file")
+    public ResponseEntity<byte[]> researchSourceFile(@PathVariable String id, @PathVariable String runId,
+            @PathVariable String sourceId) {
+        return ResponseEntity.ok().contentType(org.springframework.http.MediaType.APPLICATION_PDF)
+                .cacheControl(org.springframework.http.CacheControl.noStore())
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Content-Disposition", "inline; filename=research-source.pdf")
+                .body(research.sourceFile(id, runId, sourceId));
     }
 
     @GetMapping("/{id}/research/{runId}/events")

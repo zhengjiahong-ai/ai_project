@@ -30,6 +30,52 @@ def test_reported_cells_pass_only_with_visible_dataset_method_and_exact_binding(
     assert check(ev, claim)['accepted']
 
 
+def test_marked_header_is_exact_in_binding_but_optional_in_prose():
+    ev, claim = fixture()
+    ev['tableData']['groups'][0][1][0] = 'FPS↑'
+    header = 'Table row 1: Method | Dataset A / FPS↑ | Dataset A / Mem | Dataset B / FPS | Dataset B / Mem'
+    ev['quote'] = ev['sourceContext'] = header + '\n' + ev['quote']
+    claim['tableBindings'][0]['metric'] = 'FPS↑'
+    assert check(ev, claim)['accepted']
+    wrong_direction = {**claim, 'text': claim['text'].replace('FPS ', 'FPS↓ ')}
+    assert check(ev, wrong_direction)['rejected'][0]['reason'] == 'table_condition_not_displayed'
+    claim['tableBindings'][0]['metric'] = 'FPS'
+    assert check(ev, claim)['rejected'][0]['reason'] == 'unverified_table_cell'
+
+
+@pytest.mark.parametrize('method,display,accepted', [
+    ('3D-GS [16]', '3D-GS', True),
+    ('3D-GS [16, 17]', '3D-GS', True),
+    ('3D-GS * [16]', '3D-GS*', True),
+    ('3D-GS * [16]', '3D-GS', False),
+    ('3D-GS [16]', '3D-GS*', False),
+    ('3D-GS [16]', 'Other3D-GS', False),
+    ('3D-GS [16]', '3D-GS-finetuned', False),
+    ('3D-GS (ours) [16]', '3D-GS', False),
+    ('Ours', 'Ours PSNR', True),
+    ('3D-GS [16]', '3D-GS PSNR', True),
+    ('3D-GS [16]', '3D-GS *', False),
+    ('3D-GS * [16]', '3D-GS * PSNR', True),
+])
+def test_bibliography_suffix_is_optional_but_method_variant_is_required(method, display, accepted):
+    ev, claim = fixture()
+    ev['quote'] = ev['quote'].replace('Ours*', method)
+    ev['tableData']['rows'][0][1] = method
+    claim['text'] = claim['text'].replace('Ours*', display)
+    from services.deep_research.table_bindings import validate_table_bindings
+    reason = validate_table_bindings(claim, [ev])
+    assert (reason is None) is accepted
+
+
+def test_hierarchical_cell_binding_requires_both_cohort_and_aggregate_in_answer():
+    ev, claim = fixture()
+    ev['tableData']['groups'][0][0] = 'Dataset A / mean'
+    claim['text'] = 'Dataset A 的 mean 列，Ours*：FPS 134，Mem 734MB'
+    assert check(ev, claim)['accepted']
+    for text in ('mean列的Ours*：FPS 134，Mem 734MB', 'Dataset A的Ours*：FPS 134，Mem 734MB'):
+        assert check(ev, {**claim, 'text': text})['rejected'][0]['reason'] == 'table_condition_not_displayed'
+
+
 def test_dataset_descriptor_and_identifier_numbers_are_not_measurements():
     ev, claim = fixture()
     ev['tableData']['groups'][0][0] = 'Mip-NeRF 360 Datasets'
@@ -125,7 +171,8 @@ def test_repair_receives_exact_cells_and_revised_binding_is_checked_again():
     original.pop('tableBindings')
     rejected = check(ev, original)
     def invoke(prompt):
-        assert json.dumps(ev['tableData'], ensure_ascii=False) in prompt
+        rows = json.JSONDecoder().raw_decode(prompt.split('Exact available evidence:\n', 1)[1])[0]
+        assert rows[0]['tableData'] == ev['tableData']
         return {'content': json.dumps([valid])}
     repaired = repair_rejected({'claims': [original]}, rejected, [ev], '比较', invoke, json.loads)
     assert check(ev, repaired[0])['accepted']

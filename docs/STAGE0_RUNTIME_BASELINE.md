@@ -70,7 +70,7 @@ npm run dev -- --host 127.0.0.1
 | Python 重启 | /health 的 GROBID、RAG 均 ok；同一论文索引仍为 28 个片段 |
 | 导出 | 点击下载未收到浏览器 download 事件，也未确认实际文件；保持未验证，不能声称已通过 |
 
-证据目录为 [stage0-evidence](stage0-evidence/)。`restart-check.json` 保存完整任务重启对账，`python-health-after-restart.json` 保存服务重启健康结果，`task-saved.json` 为本轮隔离任务实际内容。截图为 `desktop-task.png`、`paper-chat-source.png`、`saved-artifact.png`，最终链路截图在 `final-baseline.png`。根目录下的 `stage0-task-before-restart.json` / `stage0-task-after-restart.json` 为较早空任务重启检查，仅作补充；完整任务证据优先。
+证据目录为 [stage0-evidence](https://github.com/HrrToT/Pixiu-researchpaper-tutor/tree/e9d6a55e4e8555615ec7b2e5cffa29184b7be45c/docs/stage0-evidence)。`restart-check.json` 保存完整任务重启对账，`python-health-after-restart.json` 保存服务重启健康结果，`task-saved.json` 为本轮隔离任务实际内容。截图为 `desktop-task.png`、`paper-chat-source.png`、`saved-artifact.png`，最终链路截图在 `final-baseline.png`。根目录下的 `stage0-task-before-restart.json` / `stage0-task-after-restart.json` 为较早空任务重启检查，仅作补充；完整任务证据优先。
 
 ## 本轮启动阻塞与处理
 

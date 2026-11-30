@@ -18,12 +18,12 @@ def _unique(rows, key):
     return result
 
 
-def resolve_coverage_references(verdicts, claims, evidence_rows):
+def resolve_coverage_references(verdicts, claims, evidence_rows, *, display_metadata=None, access_requirements=None):
     known = _unique(claims, 'claimId')
     evidence = _unique(evidence_rows, 'evidenceId')
     resolved = deepcopy(verdicts)
 
-    def bind(entries):
+    def bind(entries, *, metadata_aspect=False):
         for binding in entries if isinstance(entries, list) else []:
             if not isinstance(binding, dict) or 'field' not in binding:
                 continue
@@ -39,6 +39,8 @@ def resolve_coverage_references(verdicts, claims, evidence_rows):
                 excerpt = claim['text']
             elif binding['field'] == 'conditions' and isinstance(claim.get('conditions'), dict) and claim['conditions']:
                 excerpt = json.dumps(claim['conditions'], ensure_ascii=False, sort_keys=True)
+            elif metadata_aspect and binding['field'] == 'sourceAccessSummary' and isinstance(display_metadata, dict):
+                excerpt = display_metadata.get('sourceAccessSummary', '')
             if excerpt:
                 binding['excerpt'] = excerpt
             else:
@@ -47,13 +49,25 @@ def resolve_coverage_references(verdicts, claims, evidence_rows):
     for verdict in resolved:
         if not isinstance(verdict, dict):
             continue
-        bind(verdict.get('bindings'))
+        permitted=((access_requirements or {}).get(verdict['obligationId'],{})
+                   if isinstance(verdict.get('obligationId'),str) else {})
+        bind(verdict.get('bindings'),metadata_aspect=bool(permitted.get('overall')))
+        for criterion in verdict.get('criteria', []) if isinstance(verdict.get('criteria'), list) else []:
+            if isinstance(criterion, dict):
+                bind(criterion.get('bindings'),metadata_aspect=isinstance(criterion.get('criterionId'),str)
+                     and criterion['criterionId'] in permitted.get('criteria',set()))
         aspects = verdict.get('aspects')
         for aspect in aspects if isinstance(aspects, list) else []:
             if not isinstance(aspect, dict):
                 continue
-            bind(aspect.get('bindings'))
             basis = aspect.get('basis')
+            from services.deep_research.display_metadata import request_access_aspect
+            identity = aspect.get('aspectId')
+            criterion = identity.removeprefix('criterion:') if isinstance(identity, str) and identity.startswith('criterion:') else None
+            bind(aspect.get('bindings'), metadata_aspect=isinstance(basis, dict)
+                 and (basis.get('kind') == 'source_metadata' or request_access_aspect(aspect)
+                      or isinstance(display_metadata, dict) and 'pinnedMethodAccessRecords' in display_metadata
+                      and criterion in permitted.get('criteria', set())))
             if not isinstance(basis, dict) or basis.get('kind') != 'source' or 'field' not in basis:
                 continue
             if 'excerpt' in basis:

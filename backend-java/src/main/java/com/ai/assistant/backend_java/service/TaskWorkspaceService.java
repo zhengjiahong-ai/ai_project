@@ -64,7 +64,7 @@ public class TaskWorkspaceService {
             if (!runId.equals(previous.get("runId")) || !sourceId.equals(previous.get("sourceId"))) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "该请求 ID 已用于另一个来源");
             }
-            return Map.of("status", "success", "workspace", task, "paperId", previous.get("paperId"));
+            return Map.of("status", "success", "workspace", task, "paperId", previous.get("paperId"), "sourceAlreadyAdded", true);
         }
         requireRevision(input.get("expectedTaskRevision"), entity.getRevision());
         if (researchPapers == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "论文存储不可用");
@@ -72,19 +72,8 @@ public class TaskWorkspaceService {
         if (!arxivId.matches("(?:[0-9]{4}\\.[0-9]{4,5}|[a-z][a-z.-]+/[0-9]{7})(?:v[1-9][0-9]*)?")) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "学术来源标识无效");
         }
-        byte[] pdf = null;
         String hash = source.get("contentHash") instanceof String value ? value : "";
-        if (source.get("pdfBase64") instanceof String encoded) {
-            if (encoded.length() > 12 * 1024 * 1024) throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "全文过大");
-            try {
-                pdf = java.util.Base64.getDecoder().decode(encoded);
-                if (pdf.length < 5 || pdf.length > 8 * 1024 * 1024
-                        || !"%PDF-".equals(new String(pdf, 0, 5, java.nio.charset.StandardCharsets.US_ASCII))
-                        || !hash.equals(java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(pdf)))) {
-                    throw new IllegalArgumentException();
-                }
-            } catch (Exception error) { throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "全文内容校验失败"); }
-        }
+        byte[] pdf = ResearchSourcePdf.decode(source);
         String paperId = pdf != null ? hash + ".pdf" : "arxiv:" + arxivId;
         if (!researchPapers.existsById(paperId)) {
             var paper = new com.ai.assistant.backend_java.model.Paper();
@@ -92,6 +81,7 @@ public class TaskWorkspaceService {
             paper.setFileName(source.get("title") instanceof String title && !title.isBlank() ? title : arxivId);
             paper.setPdfBytes(pdf);
             paper.setProcessingStatus(pdf == null ? "metadata" : "pending");
+            paper.setAiAnalysisStatus("not_requested");
             Map<String, Object> analysis = new LinkedHashMap<>();
             analysis.put("status", "success"); analysis.put("pdfId", paperId); analysis.put("title", paper.getFileName());
             analysis.put("externalSource", source.entrySet().stream().filter(entry -> !"pdfBase64".equals(entry.getKey()))
@@ -106,7 +96,7 @@ public class TaskWorkspaceService {
         receipts.put(requestId, Map.of("runId", runId, "sourceId", sourceId, "paperId", paperId));
         task.put("researchSourceReceipts", receipts);
         setContent(entity, task, taskId);
-        return Map.of("status", "success", "workspace", toResponse(repository.saveAndFlush(entity)), "paperId", paperId);
+        return Map.of("status", "success", "workspace", toResponse(repository.saveAndFlush(entity)), "paperId", paperId, "sourceAlreadyAdded", false);
     }
 
     @Transactional
@@ -721,7 +711,8 @@ public class TaskWorkspaceService {
         for (Object raw : array(incoming, "artifacts")) {
             Map<?, ?> item = (Map<?, ?>) raw;
             Map<?, ?> previous = array(saved, "artifacts").stream().filter(value -> value instanceof Map<?, ?> old
-                    && java.util.Objects.equals(old.get("id"), item.get("id")) && old.get("sourceRunId") != null)
+                    && java.util.Objects.equals(old.get("id"), item.get("id"))
+                    && (old.get("sourceRunId") != null || old.get("sourceResearchId") != null))
                     .map(value -> (Map<?, ?>) value).findFirst().orElse(null);
             if (previous != null && "machine".equals(previous.get("origin"))) {
                 output.add(previous);
@@ -732,9 +723,14 @@ public class TaskWorkspaceService {
             if (previous != null) {
                 for (String field : List.of("sourceRunId", "sourceResearchId", "reportVersionId", "origin", "sources", "paperIds", "outcome", "createdAt")) {
                     if (previous.containsKey(field)) copy.put(field, previous.get(field));
+                    else copy.remove(field);
                 }
-                if (!java.util.Objects.equals(item.get("text"), previous.get("text"))) copy.put("edited", true);
-            } else if (copy.get("sourceRunId") != null || Set.of("machine", "latest").contains(java.util.Objects.toString(copy.get("origin"), ""))) {
+                // Editing is monotonic: an old client must not make a user copy
+                // eligible for replacement by clearing its flags/history.
+                if (isUserModified(previous) || !java.util.Objects.equals(item.get("text"), previous.get("text"))
+                        || !java.util.Objects.equals(item.get("title"), previous.get("title"))) copy.put("edited", true);
+            } else if (copy.get("sourceRunId") != null || copy.get("sourceResearchId") != null || copy.get("reportVersionId") != null
+                    || Set.of("machine", "latest").contains(java.util.Objects.toString(copy.get("origin"), ""))) {
                 for (String field : List.of("sourceRunId", "sourceResearchId", "reportVersionId", "origin")) copy.remove(field);
                 copy.put("edited", true);
             }

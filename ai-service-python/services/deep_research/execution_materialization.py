@@ -1,7 +1,14 @@
 """Expose generated execution choices before any semantic verification."""
 from copy import deepcopy
 
-from services.deep_research.protocol_text import render_execution_spec
+from services.deep_research.experiment_protocol import claim_protocol_text
+
+
+def _rendered_protocol(claim):
+    if 'workflowContractVersion' in claim:
+        from services.deep_research.experiment_workflow import workflow_text
+        return workflow_text(claim)
+    return claim_protocol_text(claim)
 
 
 def normalize_execution_spec(role, spec):
@@ -31,7 +38,11 @@ def materialize_execution_claim(claim):
         return result
     if 'executionSpec' in result:
         result['executionSpec'] = normalize_execution_spec(result.get('designRole'), result['executionSpec'])
-    text = render_execution_spec(result.get('designRole'), result.get('executionSpec'))
+    if result.get('designRole') == 'budget' and result.get('budgetContractVersion') != 1:
+        return result
+    if result.get('designRole') == 'hypothesis' and result.get('hypothesisContractVersion') != 1:
+        return result
+    text = _rendered_protocol(result)
     if text:
         suffix = '\n\n' + text
         if not result['text'].endswith(suffix):
@@ -49,11 +60,17 @@ def verification_claim_view(claim):
     prose is never shortened. Stored and published claims remain untouched.
     """
     result = deepcopy(claim)
+    if isinstance(result, dict):
+        result.pop('deploymentReview', None)
     if (not isinstance(result, dict) or result.get('designContractVersion') != 2
             or result.get('kind') not in {'proposal', 'suggestion', 'hypothesis'}
             or not isinstance(result.get('text'), str)):
         return result
-    rendered = render_execution_spec(result.get('designRole'), result.get('executionSpec'))
+    if result.get('designRole') == 'budget' and result.get('budgetContractVersion') != 1:
+        return result
+    if result.get('designRole') == 'hypothesis' and result.get('hypothesisContractVersion') != 1:
+        return result
+    rendered = _rendered_protocol(result)
     suffix = '\n\n' + rendered if rendered else ''
     if suffix and result['text'].endswith(suffix):
         result['text'] = result['text'][:-len(suffix)]

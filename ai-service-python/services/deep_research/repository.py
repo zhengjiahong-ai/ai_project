@@ -16,6 +16,7 @@ import threading
 from contextlib import closing
 from datetime import datetime, UTC, timedelta
 from typing import Any, Callable, Iterable
+from services.deep_research.elapsed_accounting import freeze_transition
 
 from services.deep_research.contracts import (
     ACTIVE_STATUSES,
@@ -148,6 +149,14 @@ def _safe_rollback(conn: sqlite3.Connection) -> None:
     """
     if conn.in_transaction:
         conn.execute("ROLLBACK")
+
+
+def _select_unconfirmed_call_ids(conn: sqlite3.Connection, run_id: str) -> list[str]:
+    rows = conn.execute(
+        "SELECT call_id FROM deep_research_calls_v2 WHERE run_id=? AND status IN (?,?) ORDER BY rowid",
+        (run_id, CALL_STATUS_PENDING, CALL_STATUS_UNKNOWN),
+    ).fetchall()
+    return [row[0] for row in rows]
 
 
 def _clamp_budget_to_profile(budget: dict[str, Any], profile_name: str) -> dict[str, Any]:
@@ -341,15 +350,160 @@ class DeepResearchRepository:
                 updated = mutate(copy.deepcopy(current))
                 if updated is None:
                     updated = current
-                for identity in ("runId", "taskId", "engineVersion", "contractVersion", "materialSnapshot"):
-                    if updated.get(identity) != current.get(identity):
+                observation_policy = 'sharedExperimentHttpObservationContractVersion'
+                if (updated.get(observation_policy) != current.get(observation_policy)
+                        or type(updated.get(observation_policy)) is not type(current.get(observation_policy))):
+                    raise ValueError(f'Immutable run field changed: {observation_policy}')
+                for batch_policy in ('comparisonReviewBatchContractVersion', 'comparisonAuthoringContractVersion',
+                                     'comparisonExplorationContractVersion', 'comparisonCrossPaperBoundaryContractVersion',
+                                     'experimentArmCloneLayoutVersion', 'sharedExperimentRevisionPathsVersion',
+                                     'sharedExperimentCompactReviewVersion',
+                                     'sharedExperimentFactContextVersion', 'reviewRevisionRowCountVersion',
+                                     'sharedExperimentFitObservationOutputVersion', 'sharedExperimentDerivedPairingVersion',
+                                     'sharedExperimentSharedMemoryCaptureVersion',
+                                     'sharedExperimentCloneScopeVersion',
+                                     'sharedExperimentExecutionReadinessVersion',
+                                     'sharedExperimentDerivedAnalysisVersion',
+                                     'sharedExperimentOperationCapacityVersion',
+                                     'sharedExperimentEvaluationPreparationVersion',
+                                     'sharedExperimentSplitPreparationVersion',
+                                     'sharedExperimentFinalAuditPacketVersion',
+                                     'sharedExperimentPlannedDataAuditVersion',
+                                     'sharedExperimentPrerequisitePlacementVersion',
+                                     'sharedExperimentScientificRepairVersion',
+                                     'sharedExperimentStopInvalidReviewBatchVersion',
+                                     'sharedExperimentEarlyDesignRepairVersion',
+                                     'sharedExperimentReviewReferenceVersion',
+                                     'sharedExperimentScopedReviewPacketVersion',
+                                     'sharedExperimentFactPacketScopeVersion',
+                                     'sharedExperimentMemoryReportVersion',
+                                     'sharedExperimentMetricScopeVersion',
+                                     'sharedExperimentReportProvenanceVersion',
+                                     'sharedExperimentPreparedAssetIdentityVersion',
+                                     'sharedExperimentFitBudgetScopeVersion',
+                                     'sharedExperimentTestSamplingVersion',
+                                     'sharedExperimentPdfNumericSpellingVersion',
+                                     'sharedExperimentProtocolEvidenceVersion',
+                                     'sharedExperimentBaselineConfigVersion',
+                                     'sharedExperimentProtocolPrecheckVersion',
+                                     'sharedExperimentExecutionBoundariesVersion',
+                                     'sharedExperimentOpenAIStrictFormatVersion',
+                                     'sharedExperimentSourceAliasPresentationVersion',
+                                     'comparisonMechanismReadContractVersion', 'comparisonFigureCountSynthesisVersion',
+                                     'comparisonSupervisionPremisesVersion', 'comparisonGroupedProseVersion',
+                                     'comparisonLengthFinalizationVersion', 'comparisonPerPaperResultRolesVersion',
+                                     'comparisonPublicationDedupContractVersion',
+                                     'localGoalLocationContractVersion',
+                                     'comparisonDirectJudgmentPlanningVersion',
+                                     'comparisonCondensedMeasurementsVersion',
+                                     'comparisonScopeFirstCompactionVersion',
+                                     'comparisonStorageTableGuidanceVersion', 'comparisonProtocolQualificationVersion',
+                                     'comparisonJointDraftContextVersion', 'comparisonJointPromptContractVersion',
+                                     'comparisonRequestedTableAnchorVersion',
+                                     'comparisonRequestedPaperResultsContractVersion',
+                                     'comparisonSelectedPairBindingVersion',
+                                     'comparisonBenchmarkRecheckReviewVersion',
+                                     'comparisonEvaluationProtocolVersion',
+                                     'processExplanationVocabularyVersion',
+                                     'namedBenchmarkNavigationVersion', 'namedTableScopeVersion', 'revisionTableMultipleRowsVersion',
+                                     'revisionTableCoverageEnvelopeVersion', 'revisionTablePointRenderingVersion',
+                                     'revisionTableMeasuredMetricAliasVersion',
+                                     'revisionTableCommonOrderVersion',
+                                     'namedTableGroupedRowsVersion',
+                                     'namedTableSamePageProseVersion',
+                                     'namedTableSamePageRateVersion',
+                                     'namedTableScopeConditionsVersion',
+                                     'namedTableBoundedReviewVersion',
+                                     'revisionTableSingleVersionDisplayVersion',
+                                     'revisionTableDifferingRowsVersion',
+                                     'revisionTableChangeLabelsVersion',
+                                     'initialPlanExcerptSpanVersion', 'externalExplanationInputVersion', 'pinnedSourceCoordinateAccessVersion',
+                                     'singleBenchmarkCriteriaVersion',
+                                     'comparisonRepairBatchEnvelopeVersion',
+                                     'boundCompositeTableCellsVersion',
+                                     'shortComparisonLayoutContractVersion', 'searchCandidateResolutionContractVersion',
+                                     'openaiResearchModels', 'comparisonPdfTableFallbackVersion', 'comparisonProtocolColumnsVersion',
+                                     'comparisonCifarErrorTableVersion',
+                                     'comparisonGlueTableVersion',
+                                     'comparisonImageNetValidationTableVersion', 'comparisonImageNetScoreSpellingVersion',
+                                     'comparisonContextPassagesVersion',
+                                     'countedComparisonAuditContractVersion',
+                                     'countedExperimentReviewContractVersion',
+                                     'countedExperimentReviewWindowVersion',
+                                     'countedExperimentAnswerContractVersion',
+                                     'countedComparisonFactReviewContractVersion',
+                                     'sharedExperimentReviewPackingVersion',
+                                     'sharedExperimentReviewGroupBindingsVersion',
+                                     'sharedExperimentExplicitSemanticsVersion',
+                                     'sharedExperimentBranchAndEffectVersion',
+                                     'sharedExperimentReviewDeliverableScopeVersion',
+                                     'sharedExperimentFactBoundaryVersion',
+                                     'sharedExperimentDensificationEvidenceVersion',
+                                     'sharedExperimentDensificationExecutionVersion',
+                                     'sharedExperimentEmptyWireFieldsVersion',
+                                     'sharedExperimentReviewPlannedPrerequisitesVersion',
+                                     'sharedExperimentReviewClockScopeVersion',
+                                     'sharedExperimentReviewCitedPassageScopeVersion',
+                                     'sharedExperimentReviewIndexedStatesVersion',
+                                     'sharedExperimentReviewHumanEvidenceLimitVersion',
+                                     'sharedExperimentReviewContextFieldVersion',
+                                     'sharedExperimentReviewSeedBindingsVersion',
+                                     'sharedExperimentReviewFitCaptureBindingsVersion',
+                                     'sharedExperimentCompactScienceRevisionVersion',
+                                     'sharedExperimentRevisionDigestSchemaVersion',
+                                     'comparisonBeginnerLeadContractVersion',
+                                     'comparisonBeginnerDeploymentGuidanceVersion',
+                                     'comparisonBeginnerMechanismGuidanceVersion',
+                                     'comparisonStageOutputBudgetContractVersion',
+                                     'comparisonBeginnerReviewOutputVersion',
+                                     'namedTablePdfFallbackVersion',
+                                     'namedImageNetAccuracyTableVersion',
+                                     'literalDatasetTableNavigationVersion',
+                                     'ownedRevisionPlanningVersion',
+                                     'ownedSectionResultPassagesVersion',
+                                     'ownedRevisionTableWindowVersion',
+                                     'qualifiedRevisionLocatorsVersion',
+                                     'verifiedPercentageDecimalRecoveryVersion',
+                                     'namedTableIndexedPageVersion',
+                                     'comparisonLiteralAxisGoalVersion', 'comparisonPdfPassageBoundaryVersion',
+                                     'comparisonPaperWordingContractVersion', 'comparisonQualitativeTableFallbackContractVersion',
+                                     'comparisonIterationTimingContractVersion', 'comparisonLiteralScoreRepairVersion'):
+                    if (updated.get(batch_policy) != current.get(batch_policy)
+                            or type(updated.get(batch_policy)) is not type(current.get(batch_policy))
+                            or (batch_policy in updated) != (batch_policy in current)):
+                        raise ValueError(f'Immutable run field changed: {batch_policy}')
+                for identity in ("runId", "taskId", "engineVersion", "contractVersion", "materialSnapshot", "factualReviewContractVersion", "sourceVersionReviewContractVersion", "citationPresentationContractVersion", "configurationConsistencyContractVersion", "experimentPlanEncodingContractVersion", "experimentOutlineEncodingContractVersion", "experimentGenerationEnvelopeContractVersion", "experimentInputContractVersion", "experimentStageAllocationContractVersion", "workflowPremiseAllocationContractVersion", "experimentReviewEnvelopeContractVersion", "reviewBatchPlanningContractVersion", "executionWorkflowContractVersion", "experimentPlanningReasoningContractVersion", "scientificOutlineContractVersion", "workflowMetadataRowsContractVersion", "workflowMetadataRepairContractVersion", "workflowMetadataOutputContractVersion", "workflowMetadataInputContractVersion", "workflowMetadataPlanningOutputContractVersion", "workflowMetadataEnvelopeContractVersion", "workflowRevisionInputContractVersion", "workflowRevisionContextContractVersion", "workflowRevisionReasoningContractVersion", "workflowMetadataEditsContractVersion", "workflowFitEditsContractVersion", "workflowInitializationOutputContractVersion", "workflowInitializationRepairContractVersion", "workflowInitializationContextContractVersion", "workflowInitializationRecipeContractVersion", "workflowInitializationStructuredRecipeContractVersion", "workflowInitializationDecisionInputContractVersion", "workflowInitializationNumericStateContractVersion", "workflowInitializationReasoningContractVersion", "workflowInitializationReadableInputContractVersion", "workflowInitializationObservationContractVersion", "workflowRepresentationContractVersion", "experimentExecutionGuidanceContractVersion", "experimentDraftContractVersion", "experimentRepairContractVersion", "experimentRepairInputContractVersion", "experimentRepairPriorityContractVersion", "experimentReviewContractVersion", "experimentEvidenceContractVersion", "experimentIntentContractVersion", "factualRepairContractVersion", "factualRepairGoalContractVersion", "answerCoherenceContractVersion",
+                                 "verificationInputContractVersion", "audienceRewriteContractVersion", "audienceMappedSourceContractVersion", "audienceRequestContractVersion", "audienceFirstContractVersion", "audienceBudgetContractVersion", "plainCompactionContractVersion", "coverageRepairRoutingContractVersion", "coverageBindingCorrectionContractVersion", "audienceSingleSourceContractVersion", "audiencePublicationBudgetContractVersion", "premiseDraftContractVersion", "reviewDiagnosticContractVersion", "reviewReasonPartsContractVersion", "reviewSourceFieldReferenceContractVersion", "reviewParameterIdentityContractVersion", "reviewTargetStructureContractVersion", "verifiedTextRepairContractVersion", "perClaimReviewFailureContractVersion", "audienceEditableSourceContractVersion", "diagnosticRepairRoutingContractVersion", "verificationFeedbackContractVersion", "completeReviewFeedbackContractVersion", "compactionBudgetContractVersion", "compactionEditingContractVersion", "fixedScopeEditorReasoningContractVersion", "factRedraftContractVersion", "factualReasoningContractVersion", "factualScopeContractVersion", "tableReferencesContractVersion", "reportPresentationContractVersion", "recommendationReviewContractVersion", "recommendationRepairContractVersion", "requestSemanticsContractVersion", "answerPreservationContractVersion", "accessRequestProjectionContractVersion", "compactionEditorContractVersion", "answerPointIntentContractVersion", "scopeExpressionContractVersion", "scopeCompactionContractVersion", "repairCompactionContractVersion", "tableIdentityContextContractVersion", "coverageDiagnosticsContractVersion", "identificationLocatorContractVersion", "requestCoverageContractVersion", "claimCheckContractVersion", "scopeObservationContractVersion", "scopeExpressionReviewContractVersion", "scopeEvidenceContractVersion", "factualDecisionContractVersion", "auditSourceFieldsContractVersion", "requestGroundingContractVersion", "namedRowIdentityContractVersion", "comparisonReasoningContractVersion", "repairEvidencePriorityVersion", "jointEvidenceContractVersion",
+                                 "externalReadingContractVersion", "externalDiagnosticsContractVersion", "sourceGapClosureContractVersion", "comparisonMatchedExampleGapClosureVersion", "factualEnvelopeContractVersion", "sourceGlyphContractVersion", "reportingOwnershipContractVersion", "draftValidationContractVersion", "factualRepairPromptContractVersion", "coverageInstructionsContractVersion", "coverageLimitContractVersion", "coverageInputContractVersion",
+                                 "adaptiveResearchContractVersion", "clarificationContractVersion", "planEditContractVersion",
+                                 "exactDiscoveryContractVersion", "planResumeContractVersion", "comparisonBenchmarkSpeedScopeContractVersion",
+                                 "comparisonRepairFlowContractVersion", "comparisonStageAbstentionContractVersion",
+                                 "comparisonLocalFutureWorkRepairVersion",
+                                 "continuationContextContractVersion", "continuationFormatContractVersion", "continuationContext", "dependencyContractVersion", "adaptiveExtractionContractVersion", "sourceWrapperIdentityContractVersion", "mechanismEvidenceContractVersion", "sectionPremisesContractVersion", "localSectionContextContractVersion",
+                                 "claimIsolationContractVersion", "structuredOutputContractVersion", "draftSystemContractVersion", "repairProgressContractVersion", "sourcePrecisionContractVersion", "sourceContinuityContractVersion", "readingPriorityContractVersion", "extractionScheduleContractVersion", "synthesisEvidenceContractVersion", "authoredBodyContractVersion", "synthesisInputContractVersion", "comparisonCellsContractVersion", "comparisonPlanningContractVersion", "comparisonAuditEnvelopeContractVersion", "comparisonJointReportsContractVersion", "experimentSharedPlanContractVersion", "physicalPageDiagnosticsContractVersion", "sourcePassageReuseContractVersion", "elapsedAccountingContractVersion", "initialPlanModelContractVersion", "initialPlanInstructionsContractVersion", "initialPlanResponseContractVersion", "initialPlanCorrectionContractVersion", "verbatimRepairContractVersion", "repairInstructionsContractVersion", "factualPromptContractVersion", "extractionPriorityVersion", "absenceScopeContractVersion", "answerFormatContractVersion", "evidenceCoverageContractVersion", "runtimeSemanticContractVersion", "quantitySpellingContractVersion"):
+                    if (updated.get(identity) != current.get(identity)
+                            or (identity in {'factualReviewContractVersion', 'sourceVersionReviewContractVersion', 'citationPresentationContractVersion', 'configurationConsistencyContractVersion', 'experimentPlanEncodingContractVersion', 'experimentOutlineEncodingContractVersion', 'experimentGenerationEnvelopeContractVersion', 'experimentInputContractVersion', 'experimentStageAllocationContractVersion', 'workflowPremiseAllocationContractVersion', 'experimentReviewEnvelopeContractVersion', 'reviewBatchPlanningContractVersion', 'executionWorkflowContractVersion', 'experimentPlanningReasoningContractVersion', 'scientificOutlineContractVersion', 'workflowMetadataRowsContractVersion', 'workflowMetadataRepairContractVersion', 'workflowMetadataOutputContractVersion', 'workflowMetadataInputContractVersion', 'workflowMetadataPlanningOutputContractVersion', 'workflowMetadataEnvelopeContractVersion', 'workflowRevisionInputContractVersion', 'workflowRevisionContextContractVersion', 'workflowRevisionReasoningContractVersion', 'workflowMetadataEditsContractVersion', 'workflowFitEditsContractVersion', 'workflowInitializationOutputContractVersion', 'workflowInitializationRepairContractVersion', 'workflowInitializationContextContractVersion', 'workflowInitializationRecipeContractVersion', 'workflowInitializationStructuredRecipeContractVersion', 'workflowInitializationDecisionInputContractVersion', 'workflowInitializationNumericStateContractVersion', 'workflowInitializationReasoningContractVersion', 'workflowInitializationReadableInputContractVersion', 'workflowInitializationObservationContractVersion', 'workflowRepresentationContractVersion', 'experimentExecutionGuidanceContractVersion', 'experimentDraftContractVersion', 'experimentRepairContractVersion', 'experimentRepairInputContractVersion', 'experimentRepairPriorityContractVersion', 'experimentReviewContractVersion', 'experimentEvidenceContractVersion', 'experimentIntentContractVersion', 'factualRepairContractVersion', 'factualRepairGoalContractVersion', 'answerCoherenceContractVersion', 'verificationInputContractVersion', 'audienceRewriteContractVersion', 'audienceMappedSourceContractVersion', 'audienceRequestContractVersion', 'audienceFirstContractVersion', 'audienceBudgetContractVersion', 'plainCompactionContractVersion', 'coverageRepairRoutingContractVersion', 'coverageBindingCorrectionContractVersion', 'audienceSingleSourceContractVersion', 'audiencePublicationBudgetContractVersion', 'premiseDraftContractVersion', 'reviewDiagnosticContractVersion', 'reviewReasonPartsContractVersion', 'reviewSourceFieldReferenceContractVersion', 'reviewParameterIdentityContractVersion', 'reviewTargetStructureContractVersion', 'verifiedTextRepairContractVersion', 'perClaimReviewFailureContractVersion', 'audienceEditableSourceContractVersion', 'diagnosticRepairRoutingContractVersion', 'verificationFeedbackContractVersion', 'completeReviewFeedbackContractVersion', 'compactionBudgetContractVersion', 'compactionEditingContractVersion', 'fixedScopeEditorReasoningContractVersion', 'factRedraftContractVersion', 'factualReasoningContractVersion', 'factualScopeContractVersion', 'tableReferencesContractVersion', 'reportPresentationContractVersion', 'recommendationReviewContractVersion', 'recommendationRepairContractVersion', 'requestSemanticsContractVersion', 'answerPreservationContractVersion', 'accessRequestProjectionContractVersion', 'compactionEditorContractVersion', 'answerPointIntentContractVersion', 'scopeExpressionContractVersion', 'scopeCompactionContractVersion', 'repairCompactionContractVersion', 'tableIdentityContextContractVersion', 'coverageDiagnosticsContractVersion', 'identificationLocatorContractVersion', 'requestCoverageContractVersion', 'claimCheckContractVersion', 'scopeObservationContractVersion', 'scopeExpressionReviewContractVersion', 'scopeEvidenceContractVersion', 'factualDecisionContractVersion', 'auditSourceFieldsContractVersion', 'requestGroundingContractVersion', 'namedRowIdentityContractVersion', 'comparisonReasoningContractVersion', 'repairEvidencePriorityVersion', 'jointEvidenceContractVersion',
+                                             'externalReadingContractVersion', 'externalDiagnosticsContractVersion', 'sourceGapClosureContractVersion', 'comparisonMatchedExampleGapClosureVersion', 'factualEnvelopeContractVersion', 'sourceGlyphContractVersion', 'reportingOwnershipContractVersion', 'draftValidationContractVersion', 'factualRepairPromptContractVersion', 'coverageInstructionsContractVersion', 'coverageLimitContractVersion', 'coverageInputContractVersion',
+                                             'adaptiveResearchContractVersion', 'clarificationContractVersion', 'planEditContractVersion',
+                                             'exactDiscoveryContractVersion', 'planResumeContractVersion', 'comparisonBenchmarkSpeedScopeContractVersion',
+                                             'comparisonRepairFlowContractVersion', 'comparisonStageAbstentionContractVersion',
+                                             'comparisonLocalFutureWorkRepairVersion',
+                                              'continuationContextContractVersion', 'continuationFormatContractVersion', 'dependencyContractVersion',
+                                             'adaptiveExtractionContractVersion', 'sourceWrapperIdentityContractVersion', 'mechanismEvidenceContractVersion', 'sectionPremisesContractVersion', 'localSectionContextContractVersion', 'comparisonPlanningContractVersion', 'comparisonAuditEnvelopeContractVersion', 'comparisonJointReportsContractVersion', 'experimentSharedPlanContractVersion', 'physicalPageDiagnosticsContractVersion', 'sourcePassageReuseContractVersion', 'claimIsolationContractVersion',
+                                             'structuredOutputContractVersion', 'draftSystemContractVersion', 'repairProgressContractVersion', 'sourcePrecisionContractVersion', 'sourceContinuityContractVersion', 'readingPriorityContractVersion', 'extractionScheduleContractVersion', 'synthesisEvidenceContractVersion', 'authoredBodyContractVersion', 'synthesisInputContractVersion', 'elapsedAccountingContractVersion', 'initialPlanModelContractVersion', 'initialPlanInstructionsContractVersion', 'initialPlanResponseContractVersion', 'initialPlanCorrectionContractVersion', 'verbatimRepairContractVersion', 'repairInstructionsContractVersion', 'factualPromptContractVersion', 'extractionPriorityVersion', 'absenceScopeContractVersion', 'answerFormatContractVersion', 'evidenceCoverageContractVersion', 'runtimeSemanticContractVersion', 'quantitySpellingContractVersion'}
+                                and type(updated.get(identity)) is not type(current.get(identity)))):
                         raise ValueError(f"Immutable run field changed: {identity}")
+                previous_allocation=current.get('budget',{}).get('explorationAllocationVersion')
+                next_allocation=updated.get('budget',{}).get('explorationAllocationVersion')
+                if previous_allocation != next_allocation or type(previous_allocation) is not type(next_allocation):
+                    raise ValueError('Immutable budget field changed: explorationAllocationVersion')
                 if updated.get("executionEpoch") != current.get("executionEpoch"):
                     raise ValueError("Execution epoch changes require begin_execution")
                 if updated.get("status") != current.get("status"):
                     transition_status(current, str(updated.get("status")))
                 updated["runRevision"] = int(current.get("runRevision") or 0) + 1
                 updated["updatedAt"] = utc_now_iso()
+                updated = freeze_transition(current,updated,updated['updatedAt'])
                 serialized = json.dumps(updated, ensure_ascii=False)
                 conn.execute(
                     """
@@ -398,7 +552,7 @@ class DeepResearchRepository:
         """Atomically mark a run as running and increment its executionEpoch.
 
         Rejects duplicate pending dispatch (already running), terminal runs,
-        and runs with unresolved unknown calls.  Resets ``startedAt`` only on
+        and runs with unconfirmed calls.  Resets ``startedAt`` only on
         the first execution so wall-clock deadlines do not restart on re-entry.
         """
         normalized = str(run_id or "").strip()
@@ -434,16 +588,10 @@ class DeepResearchRepository:
                 if record.get("status") not in allowed:
                     _safe_rollback(conn)
                     raise IllegalStatusTransitionError(str(record.get("status")), STATUS_RUNNING)
-                # Reject runs with unresolved unknown calls
-                unknown_rows = conn.execute(
-                    "SELECT call_id FROM deep_research_calls_v2 WHERE run_id=? AND status=?",
-                    (normalized, CALL_STATUS_UNKNOWN),
-                ).fetchall()
-                if unknown_rows:
-                    _safe_rollback(conn)
-                    raise UnresolvedUnknownError(
-                        normalized, [r[0] for r in unknown_rows]
-                    )
+                # Check inside the same transaction that advances the epoch.
+                unconfirmed = _select_unconfirmed_call_ids(conn, normalized)
+                if unconfirmed:
+                    raise UnresolvedUnknownError(normalized, unconfirmed)
                 waiting_since = record.get("state", {}).get("waitingSince") if record["status"] == STATUS_WAITING_USER else None
                 if waiting_since and record.get("startedAt"):
                     # Human response time is not active research time. Apply once under the run lock.
@@ -456,6 +604,7 @@ class DeepResearchRepository:
                     record["state"]["waitingSince"] = None
                     record["budget"]["waitingSeconds"] = record["budget"].get("waitingSeconds", 0) + duration.total_seconds()
                 record["status"] = STATUS_RUNNING
+                (record.get('state') or {}).pop('resumeDeferred', None)
                 record["executionEpoch"] = current_epoch + 1
                 # Only set startedAt on first execution (epoch 0 → 1)
                 if current_epoch == 0:
@@ -571,19 +720,34 @@ class DeepResearchRepository:
                         from services.deep_research.contracts import UnresolvedUnknownError
                         raise UnresolvedUnknownError(normalized_run, [row[0] for row in unresolved])
                     if delta:
-                        from services.deep_research.finalization_pool import select_reservation_pool
+                        from services.deep_research.finalization_pool import (
+                            comparison_repair_can_use_release,
+                            eligible_finalization_request, prepare_finalization_budget,
+                            released_reserve_tokens, select_reservation_pool)
                         # Select against current counters under the same write
                         # transaction. Full budget checks below still admit or
                         # reject; the ledger records the actual pool used.
+                        if normalized_node == 'repair_claims':
+                            use_reserve = (use_reserve and normalized_tool == 'llm_invoke'
+                                           and comparison_repair_can_use_release(run_record))
+                        allow_released = eligible_finalization_request(run_record.get('budget') or {},
+                                                                      use_reserve, normalized_node)
+                        run_record['budget'] = prepare_finalization_budget(run_record.get('budget') or {},
+                                                                         delta, use_reserve, normalized_node)
                         use_reserve = select_reservation_pool(run_record.get('budget') or {},
                                                               delta, use_reserve, normalized_node)
                         run_record["budget"] = _apply_reservation(
                             run_record.get("budget") or {}, delta, use_reserve=use_reserve
                         )
                         from services.deep_research.contracts import check_exploration_headroom
-                        exhausted = check_budget_limits(run_record["budget"])
+                        exhausted = check_budget_limits(run_record["budget"], allow_released_reserve=allow_released)
                         if not exhausted and not use_reserve and int(delta.get('modelCalls') or 0) > 0:
-                            headroom = check_exploration_headroom(run_record["budget"], normalized_node)
+                            completion_calls = 0
+                            if normalized_node in {'extract', 'assess_relevance'}:
+                                from services.deep_research.comparison_stage_inputs import exploration_completion_calls
+                                completion_calls = exploration_completion_calls(run_record)
+                            headroom = check_exploration_headroom(run_record["budget"], normalized_node,
+                                                                 completion_calls=completion_calls)
                             if headroom:
                                 from services.deep_research.contracts import BudgetExhaustedError
                                 raise BudgetExhaustedError(*headroom)
@@ -593,7 +757,8 @@ class DeepResearchRepository:
 
                             raise BudgetExhaustedError(
                                 exhausted,
-                                (int(run_record['budget']['maxTokens']) - int(run_record['budget'].get('reserveTokens') or 0))
+                                (int(run_record['budget']['maxTokens']) - int(run_record['budget'].get('reserveTokens') or 0)
+                                 + (released_reserve_tokens(run_record['budget']) if allow_released else 0))
                                 if exhausted == 'normalTokens' else int(run_record["budget"].get(f"max{exhausted[0].upper()}{exhausted[1:]}", 0)),
                                 int(run_record["budget"].get(exhausted) or 0),
                             )
@@ -788,6 +953,14 @@ class DeepResearchRepository:
             ).fetchall()
         return [_row_to_call_from_row(row) for row in rows]
 
+    def unconfirmed_call_ids(self, run_id: str) -> list[str]:
+        """Read confirmation state without loading model inputs or response bodies."""
+        normalized = str(run_id or '').strip()
+        if not normalized:
+            return []
+        with closing(sqlite3.connect(self.db_path, timeout=30)) as conn:
+            return _select_unconfirmed_call_ids(conn, normalized)
+
     # ── recovery ──────────────────────────────────────────────────────────────
 
     def recover(self, *, reason: str = "interrupted") -> list[str]:
@@ -814,6 +987,7 @@ class DeepResearchRepository:
                 ).fetchall()
                 for run_id, raw in running_rows:
                     record = json.loads(raw)
+                    previous_clock = dict(record)
                     record["status"] = STATUS_PAUSED
                     record["pause"] = {
                         "requested": True,
@@ -824,6 +998,7 @@ class DeepResearchRepository:
                     }
                     record["updatedAt"] = now
                     record["runRevision"] = int(record.get("runRevision") or 0) + 1
+                    record = freeze_transition(previous_clock,record,now,recovery=True)
                     serialized = json.dumps(record, ensure_ascii=False)
                     conn.execute(
                         """
@@ -842,6 +1017,7 @@ class DeepResearchRepository:
                 ).fetchall()
                 for run_id, raw in stopping_rows:
                     record = json.loads(raw)
+                    previous_clock = dict(record)
                     record["status"] = STATUS_CANCELLED
                     record["cancellation"] = {
                         "requested": True,
@@ -851,6 +1027,7 @@ class DeepResearchRepository:
                     record["finishedAt"] = now
                     record["updatedAt"] = now
                     record["runRevision"] = int(record.get("runRevision") or 0) + 1
+                    record = freeze_transition(previous_clock,record,now,recovery=True)
                     serialized = json.dumps(record, ensure_ascii=False)
                     conn.execute(
                         """
@@ -952,6 +1129,7 @@ class DeepResearchRepository:
                     _safe_rollback(conn)
                     raise RunNotFoundError(normalized_run)
                 run_record = json.loads(run_row[0])
+                previous_clock = dict(run_record)
                 if run_record.get("status") != STATUS_RUNNING:
                     raise CallOutsideRunningError(normalized_run, str(run_record.get("status")))
                 if expected_epoch is not None and int(run_record.get("executionEpoch") or 0) != expected_epoch:
@@ -975,6 +1153,7 @@ class DeepResearchRepository:
                     start = datetime.fromisoformat(run_record["startedAt"].replace("Z", "+00:00"))
                     elapsed = max(0, (datetime.now(UTC) - start).total_seconds())
                     run_record["budget"] = {**run_record.get("budget", {}), "elapsedSeconds": round(elapsed, 3)}
+                run_record = freeze_transition(previous_clock,run_record,now)
                 run_record["publication"] = {
                     "published": False,
                     "publicationId": pub_id,
@@ -1125,6 +1304,31 @@ class DeepResearchRepository:
                  "taskId": json.loads(row[3])["taskId"]} for row in rows]
 
     # ── maintenance ───────────────────────────────────────────────────────────
+
+    def get_action_receipt(self, run_id: str, request_id: str) -> dict | None:
+        """Read a consistent action/child snapshot without claiming or retrying it."""
+        if not isinstance(request_id, str) or not request_id.strip() or len(request_id) > 256:
+            raise ValueError('Action requires bounded request identity')
+        with closing(sqlite3.connect(self.db_path, timeout=30)) as conn:
+            conn.execute('PRAGMA query_only=ON')
+            conn.execute('BEGIN')
+            saved = conn.execute('SELECT payload FROM deep_research_runs_v2 WHERE run_id=?', (run_id,)).fetchone()
+            if saved is None:
+                raise RunNotFoundError(run_id)
+            parent = json.loads(saved[0])
+            row = conn.execute('SELECT fingerprint,status,result FROM deep_research_actions_v2 '
+                               'WHERE run_id=? AND request_id=?', (run_id,request_id)).fetchone()
+            if row is None:
+                return None
+            candidates = conn.execute('SELECT payload FROM deep_research_runs_v2 '
+                'WHERE workspace_id=? AND idempotency_key=?',
+                (parent.get('workspaceId',parent['taskId']),request_id)).fetchall()
+            children = [json.loads(value[0]) for value in candidates]
+            children = [{key:child.get(key) for key in ('runId','taskId','parentRunId','status','errorCode')}
+                        for child in children if child.get('parentRunId')==run_id]
+            return {'runId':run_id,'taskId':parent['taskId'],'requestId':request_id,
+                    'fingerprint':row[0],'status':row[1],'result':json.loads(row[2]) if row[2] else None,
+                    'matchingChildRuns':children}
 
     def claim_action(self, run_id: str, request_id: str, fingerprint: str) -> tuple[dict, bool]:
         """Persist action intent before mutating a run or dispatching work.

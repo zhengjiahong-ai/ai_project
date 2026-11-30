@@ -1,6 +1,6 @@
 # 统一学术助手使用与运行说明
 
-更新：2026-10-10。阶段0–7已按当前范围验收，统一界面已成为默认入口。详见[验收台账](STAGE7_ACCEPTANCE.md)和[正式入口验收](STAGE7_FINAL_RELEASE.md)。本指南介绍当前操作，历史失败和修复保留在各批次报告中。
+更新：2026-10-10。阶段0–7已按当前范围验收，统一界面已成为默认入口。详见[验收台账](https://github.com/HrrToT/Pixiu-researchpaper-tutor/blob/e9d6a55e4e8555615ec7b2e5cffa29184b7be45c/docs/STAGE7_ACCEPTANCE.md)和[正式入口验收](https://github.com/HrrToT/Pixiu-researchpaper-tutor/blob/e9d6a55e4e8555615ec7b2e5cffa29184b7be45c/docs/STAGE7_FINAL_RELEASE.md)。本指南介绍当前操作，历史失败和修复保留在各批次报告中。
 
 ## 使用
 

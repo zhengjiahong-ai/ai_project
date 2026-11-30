@@ -100,7 +100,7 @@ def _plan_obligations(plan):
     return obligations
 
 
-def answer_coverage_gaps(plan, claims, verdicts):
+def answer_coverage_gaps(plan, claims, verdicts, *, display_metadata=None):
     """Return the obligation gaps left by the final answer.
 
     ``plan`` holds validated items with ``obligations``; ``claims`` are the
@@ -125,7 +125,16 @@ def answer_coverage_gaps(plan, claims, verdicts):
         matching = []
         if isinstance(obligation_id, str):
             matching = verdicts_by_obligation.get(obligation_id, [])
-        closed = len(matching) == 1 and _verdict_closes_obligation(matching[0], known_claims)
+        from services.deep_research.joint_answer_bindings import bindings_supported
+        closed = len(matching) == 1 and (_verdict_closes_obligation(matching[0], known_claims)
+            or matching[0].get('status')==_COVERED and bindings_supported(
+                matching[0].get('bindings'),known_claims,display_metadata,obligation.get('question')))
+        if (not closed and len(matching) == 1 and matching[0].get('status') == _COVERED
+                and isinstance(display_metadata, dict) and display_metadata.get('pinnedMethodAccessRecords')):
+            from services.deep_research.access_disclosure import cited_access_bindings_supported, cited_access_target
+            closed = any(cited_access_bindings_supported(matching[0].get('bindings'), known_claims, display_metadata,
+                         cited_access_target(criterion, obligation, display_metadata))
+                         for criterion in obligation.get('completionCriteria', []))
         if not closed:
             gaps.append(
                 {

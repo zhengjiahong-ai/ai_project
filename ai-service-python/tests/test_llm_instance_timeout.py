@@ -1,4 +1,5 @@
 import sys
+import ssl
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,6 +15,44 @@ from llm.client import DeepSeekLLM
 from llm.provider import LLMProviderError, LLMRequest
 
 GLOBAL_TIMEOUT_SECONDS = 120.0
+
+
+@pytest.mark.parametrize('error,kind', [
+    (requests.exceptions.ProxyError('secret proxy URL'), 'proxy_error'),
+    (requests.exceptions.SSLError('secret TLS URL'), 'tls_error'),
+    (requests.exceptions.ConnectTimeout('secret URL'), 'connect_timeout'),
+    (requests.exceptions.ReadTimeout('secret URL'), 'read_timeout'),
+    (TimeoutError('absolute deadline'), 'deadline_exceeded'),
+    (requests.exceptions.ConnectionError('secret URL'), 'connection_error'),
+    (requests.RequestException('secret URL'), 'transport_error'),
+])
+def test_transport_failure_category_is_safe_and_does_not_retry(llm_env, error, kind):
+    mock_post, _ = llm_env
+    mock_post.side_effect = error
+    with pytest.raises(LLMProviderError) as raised:
+        _invoke(DeepSeekLLM(api_key='test-key'))
+    assert raised.value.failure_kind == kind
+    assert raised.value.status_code is None
+    assert 'secret' not in str(raised.value)
+    mock_post.assert_called_once()
+
+
+@pytest.mark.parametrize('ssl_error,diagnostic', [
+    (ssl.SSLCertVerificationError('credential-like private detail'), 'certificate_verification'),
+    (ssl.SSLEOFError('credential-like private detail'), 'tls_stream_closed'),
+    (ssl.SSLError('untrusted WRONG_VERSION_NUMBER text'), None),
+])
+def test_nested_tls_diagnostic_reads_exception_types_without_collecting_messages(llm_env, ssl_error, diagnostic):
+    from urllib3.exceptions import MaxRetryError, SSLError
+
+    mock_post, _ = llm_env
+    mock_post.side_effect = requests.exceptions.SSLError(MaxRetryError(None, 'private path', SSLError(ssl_error)))
+    with pytest.raises(LLMProviderError) as raised:
+        _invoke(DeepSeekLLM(api_key='test-key'))
+    assert raised.value.tls_diagnostic == diagnostic
+    assert raised.value.status_code is None
+    assert 'private' not in str(raised.value)
+    mock_post.assert_called_once()
 
 
 class _FakeResponse:
@@ -64,6 +103,23 @@ def test_default_client_uses_global_timeout_cap(llm_env):
     assert mock_post.call_count == 1
     assert mock_post.call_args.kwargs["timeout"] == GLOBAL_TIMEOUT_SECONDS
     assert deadline_timeouts == [GLOBAL_TIMEOUT_SECONDS]
+
+
+@pytest.mark.parametrize('reported,expected', [
+    ('deepseek-flash', 'deepseek-flash'), (None, None), ('   ', None),
+    (12, None), ([], None), ('x' * 257, None),
+])
+def test_provider_model_label_is_separate_bounded_metadata_and_never_changes_routing(llm_env, reported, expected):
+    mock_post, _ = llm_env
+    data = _FakeResponse().json()
+    data['model'] = reported
+    mock_post.return_value.json = lambda: data
+    client = DeepSeekLLM(model='configured-alias', api_key='test-key')
+    result = _invoke(client)
+    assert result.model == client.model == 'configured-alias'
+    assert result.reported_model == expected
+    assert mock_post.call_args.kwargs['json']['model'] == 'configured-alias'
+    mock_post.assert_called_once()
 
 
 def test_default_client_still_caps_long_research_request(llm_env):

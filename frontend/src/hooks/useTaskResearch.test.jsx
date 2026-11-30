@@ -3,6 +3,93 @@ import { describe, expect, it, vi } from 'vitest';
 import { useTaskResearch } from './useTaskResearch';
 
 describe('task research integration', () => {
+  it.each(['waiting_user', 'queued', 'paused'])('publishes deferred %s without polling or automatically resuming until the next user action', async status => {
+    vi.useFakeTimers();
+    try {
+      const task = { id: 't', researchRuns: [{ researchId: 'r' }] };
+      let current = { contractVersion: 2, taskId: 't', runId: 'r', status: 'waiting_user', runRevision: 1,
+        allowedActions: ['clarify', 'cancel'], clarification: { question: '先看哪一项？' } };
+      const api = { get: vi.fn(async () => ({ task: current })), action: vi.fn(async (_task, _run, name) => {
+        current = name === 'clarify' ? { ...current, status, runRevision: 2, clarification: null,
+          allowedActions: ['resume', 'cancel'], resumeDeferred: { reason: 'execution_capacity' } }
+          : { ...current, runRevision: 3, status: 'running', allowedActions: ['cancel'], resumeDeferred: null };
+        return { task: current };
+      }) };
+      const hook = renderHook(() => useTaskResearch({ tasks: [task], activeTaskId: 't' }, api));
+      await act(async () => {});
+      await act(async () => hook.result.current.action('t', 'r', 'clarify', {
+        requestId: 'clarify', expectedRunRevision: 1, answer: '只看画质。' }));
+      expect(hook.result.current.runs['t/r'].resumeDeferred.reason).toBe('execution_capacity');
+      expect(hook.result.current.runs['t/r'].allowedActions).toEqual(['resume', 'cancel']);
+      await act(async () => vi.advanceTimersByTimeAsync(16000));
+      expect(api.get).toHaveBeenCalledTimes(1);
+      expect(api.action).toHaveBeenCalledTimes(1);
+      await act(async () => hook.result.current.action('t', 'r', 'resume', { requestId: 'resume', expectedRunRevision: 2 }));
+      await act(async () => vi.advanceTimersByTimeAsync(8000));
+      expect(hook.result.current.runs['t/r'].status).toBe('running');
+      expect(api.action.mock.calls.map(call => call[2])).toEqual(['clarify', 'resume']);
+      expect(api.get.mock.calls.length).toBeGreaterThan(1);
+      hook.unmount();
+    } finally { vi.useRealTimers(); }
+  });
+  it.each(['paused', 'waiting_user'])('does not repeatedly poll confirmed %s while active runs keep updating', async status => {
+    vi.useFakeTimers();
+    try {
+      const task = { id: 't', researchRuns: [{ researchId: 'idle' }, { researchId: 'active' }] };
+      const api = { get: vi.fn(async (_, id) => ({ task: { taskId: id, status: id === 'idle' ? status : 'running' } })) };
+      const hook = renderHook(() => useTaskResearch({ tasks: [task], activeTaskId: 't' }, api));
+      await act(async () => {});
+      await act(async () => vi.advanceTimersByTimeAsync(16000));
+      expect(api.get.mock.calls.filter(([, id]) => id === 'idle')).toHaveLength(1);
+      expect(api.get.mock.calls.filter(([, id]) => id === 'active').length).toBeGreaterThan(1);
+      hook.unmount();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('checks paused tasks again on selection and focus while keeping hidden paused history quiet', async () => {
+    vi.useFakeTimers();
+    try {
+      const a = { id: 'a', researchRuns: [{ researchId: 'ra' }] };
+      const b = { id: 'b', researchRuns: [{ researchId: 'rb' }] };
+      const api = { get: vi.fn(async (_, id) => ({ task: { taskId: id, status: 'paused' } })) };
+      const workspace = { tasks: [a, b], activeTaskId: 'a' };
+      const hook = renderHook(({ current }) => useTaskResearch(current, api), { initialProps: { current: workspace } });
+      await act(async () => {});
+      await act(async () => vi.advanceTimersByTimeAsync(12000));
+      expect(api.get).toHaveBeenCalledTimes(2);
+      hook.rerender({ current: { ...workspace, activeTaskId: 'b' } });
+      await act(async () => {});
+      expect(api.get.mock.calls.filter(([task]) => task === 'b')).toHaveLength(2);
+      act(() => window.dispatchEvent(new Event('focus')));
+      await act(async () => vi.advanceTimersByTimeAsync(8000));
+      expect(api.get.mock.calls.filter(([task]) => task === 'b')).toHaveLength(3);
+      expect(api.get.mock.calls.filter(([task]) => task === 'a')).toHaveLength(1);
+      await act(async () => hook.result.current.refresh('a', 'ra'));
+      expect(api.get.mock.calls.filter(([task]) => task === 'a')).toHaveLength(2);
+      hook.unmount();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('resumes only GET recovery after an uncertain resume from paused state', async () => {
+    vi.useFakeTimers();
+    try {
+      const task = { id: 't', researchRuns: [{ researchId: 'r' }] };
+      let status = 'paused';
+      const api = { get: vi.fn(async () => ({ task: { taskId: 'r', status } })),
+        action: vi.fn(async () => { status = 'running'; throw new Error('结果未确认'); }) };
+      const hook = renderHook(() => useTaskResearch({ tasks: [task], activeTaskId: 't' }, api));
+      await act(async () => {});
+      await act(async () => vi.advanceTimersByTimeAsync(8000));
+      expect(api.get).toHaveBeenCalledTimes(1);
+      await act(async () => hook.result.current.action('t', 'r', 'resume', {}));
+      await act(async () => vi.advanceTimersByTimeAsync(8000));
+      expect(hook.result.current.runs['t/r'].status).toBe('running');
+      expect(api.action).toHaveBeenCalledTimes(1);
+      expect(api.get.mock.calls.length).toBeGreaterThan(1);
+      hook.unmount();
+    } finally { vi.useRealTimers(); }
+  });
+
   it('prioritizes the visible newest run without waiting for slow history and bounds concurrency', async () => {
     const old = { id: 'old', researchRuns: [{ researchId: 'old-run' }] };
     const active = { id: 'active', researchRuns: ['r1', 'r2', 'r3', 'r4'].map(researchId => ({ researchId })) };
@@ -13,6 +100,9 @@ describe('task research integration', () => {
     expect(api.get.mock.calls).toEqual([['active', 'r4'], ['active', 'r3'], ['active', 'r2']]);
     await act(async () => pending.get('r4')({ task: { taskId: 'r4', status: 'running' } }));
     expect(result.current.runs['active/r4'].status).toBe('running');
+    // The foreground slot remains available for its next tick, not history.
+    expect(api.get.mock.calls).toHaveLength(3);
+    await act(async () => pending.get('r3')({ task: { taskId: 'r3', status: 'running' } }));
     expect(api.get.mock.calls).toHaveLength(4);
     expect(api.get.mock.calls[3]).toEqual(['active', 'r1']);
     unmount();
@@ -20,6 +110,29 @@ describe('task research integration', () => {
       for (const [id, resolve] of pending) resolve({ task: { taskId: id, status: 'running' } });
     });
     expect(api.get.mock.calls).toHaveLength(4);
+  });
+
+  it('keeps refreshing the newest visible result while same-task and other history stay pending', async () => {
+    vi.useFakeTimers();
+    try {
+      const active = { id: 'a', researchRuns: [{ researchId: 'older' }, { researchId: 'newest' }] };
+      const other = { id: 'b', researchRuns: [{ researchId: 'other' }] };
+      const pending = [];
+      let count = 0;
+      const api = { get: vi.fn((_, id) => id === 'newest'
+        ? Promise.resolve({ task: { taskId: id, status: ++count > 1 ? 'failed' : 'running' } })
+        : new Promise(resolve => pending.push(() => resolve({ task: { taskId: id, status: 'running' } })))) };
+      const hook = renderHook(() => useTaskResearch({ tasks: [active, other], activeTaskId: 'a' }, api));
+      await act(async () => {});
+      expect(api.get).toHaveBeenCalledTimes(3);
+      await act(async () => vi.advanceTimersByTimeAsync(4000));
+      expect(hook.result.current.runs['a/newest'].status).toBe('failed');
+      await act(async () => vi.advanceTimersByTimeAsync(12000));
+      expect(api.get.mock.calls.filter(([, id]) => id === 'newest')).toHaveLength(2);
+      expect(api.get.mock.calls.filter(([, id]) => id !== 'newest')).toHaveLength(2);
+      hook.unmount();
+      await act(async () => pending.forEach(resolve => resolve()));
+    } finally { vi.useRealTimers(); }
   });
 
   it('does not restart in-flight reads when server publication reorders tasks', async () => {
@@ -52,12 +165,12 @@ describe('task research integration', () => {
       hook.unmount();
     } finally { vi.useRealTimers(); }
   });
-  it('freezes a fresh-material continuation revision across an uncertain response and reload', async () => {
+  it.each([true, false])('freezes continuation revision across an uncertain response and reload (new materials: %s)', async newMaterials => {
     const task = { id: 'followup-intent', revision: 4, researchRuns: [] };
     const current = { tasks: [task], adoptServerTask: vi.fn() };
     const api = { action: vi.fn().mockRejectedValue(new Error('返回未确认')) };
     const payload = { requestId: 'same-followup', expectedRunRevision: 7,
-      materialSelection: { mode: 'task_default' }, question: '使用新论文补查' };
+      ...(newMaterials ? { materialSelection: { mode: 'task_default' } } : {}), question: '继续第二点' };
     const first = renderHook(() => useTaskResearch(current, api));
     await act(async () => { await expect(first.result.current.action(task.id, 'parent', 'continue', payload)).rejects.toThrow('返回未确认'); });
     first.unmount();
@@ -65,6 +178,7 @@ describe('task research integration', () => {
     await act(async () => { await expect(second.result.current.action(task.id, 'parent', 'continue', payload)).rejects.toThrow('返回未确认'); });
     expect(api.action.mock.calls[1][3]).toEqual(api.action.mock.calls[0][3]);
     expect(api.action.mock.calls[1][3].expectedTaskRevision).toBe(4);
+    expect(api.action.mock.calls[1][3].freshContinuation).toBe(true);
     second.unmount();
     sessionStorage.clear();
   });

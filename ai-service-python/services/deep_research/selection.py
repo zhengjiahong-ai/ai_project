@@ -4,6 +4,26 @@ import json
 import re
 
 
+def distinct_evidence_candidates(rows):
+    """Avoid repeating identical provenance/content in a bounded draft prompt.
+
+    Only the evidence ID may differ. Different versions, locations, conditions,
+    obligations or contexts remain separate candidates. Records without an
+    explicit work/version identity are never merged. Stored evidence is untouched.
+    """
+    selected, seen = [], set()
+    for row in rows:
+        if not row.get('sourceWorkId') or not row.get('sourceVersionId'):
+            selected.append(row)
+            continue
+        signature = json.dumps({key: value for key, value in row.items() if key != 'evidenceId'},
+                               sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+        if signature not in seen:
+            selected.append(row)
+            seen.add(signature)
+    return selected
+
+
 def comparison_evidence_order(evidence, paper_titles):
     """Prefer a paper's own verified results before background baselines.
 
@@ -23,6 +43,30 @@ def comparison_evidence_order(evidence, paper_titles):
                 return 0
         return 2
     return sorted(evidence, key=rank)
+
+
+def proposal_evidence_order(evidence, question):
+    """Keep explicit rare labels and method choices ahead of generic benchmarks.
+
+    Ranking never changes evidence, permissions or semantic verdicts. Subsequent
+    paper/obligation balancing still applies. It does not declare a label relevant.
+    """
+    terms = set(re.findall(r'[A-Za-z][A-Za-z0-9_-]{2,}', question.casefold()))
+    terms -= {'the', 'and', 'for', 'with', 'from', 'this', 'that', 'paper', 'why', 'how'}
+    def matches(item):
+        quote = item.get('quote', '').casefold()
+        return {term for term in terms if re.search(r'(?<![a-z0-9_])' + re.escape(term)
+            + r'(?![a-z0-9_])', quote)}
+    matched = [matches(item) for item in evidence]
+    counts = {term: sum(term in row for row in matched) for term in terms}
+    rare = {term for term, count in counts.items() if 0 < count <= max(1, len(evidence) // 3)}
+    def rank(pair):
+        index, item = pair
+        table = bool(item.get('tableData') or re.match(r'\s*Table caption:', item.get('quote', ''), re.I))
+        method = not table and (bool(item.get('conditions')) or bool(re.search(
+            r'\b(?:train|optimi|updat|initializ|sampl|parameter)\w*|训练|初始化|更新|采样', item.get('quote', ''), re.I)))
+        return (bool(matched[index] & rare), method, not table, -index)
+    return [item for _, item in sorted(enumerate(evidence), key=rank, reverse=True)]
 
 
 def surrounding_context(evidence, window=240):

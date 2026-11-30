@@ -53,7 +53,7 @@ def test_verified_roles_organize_report_and_missing_budget_cannot_be_hidden():
     assert '训练与恢复预算' in result['report_text']
 
 
-def test_joint_design_check_keeps_all_definitions_but_separates_factual_evidence():
+def test_joint_design_check_preserves_configuration_and_full_scientific_context():
     batches = []
     def invoke(**kwargs):
         from services.deep_research.design_audit import REQUIRED
@@ -61,14 +61,23 @@ def test_joint_design_check_keeps_all_definitions_but_separates_factual_evidence
         targets = json.loads(prompt.split('Claims:\n', 1)[1].split('\n\nEvidence:', 1)[0])
         batches.append(targets)
         if any(c.get('designRole') for c in targets):
-            # All definitions remain visible, but only one class of claims is
-            # judged in this call. Facts from other claims never become evidence.
-            assert all(requirement in prompt for _, requirement in DESIGN_ROLES.values())
+            # Operational checks retain configuration; scientific checks receive
+            # every definition. Facts from other claims never become evidence.
+            roles = {c.get('designRole') for c in targets}
+            assert all(requirement in prompt for role, (_, requirement) in DESIGN_ROLES.items()
+                       if role in roles and role != 'metrics')
+            context = json.JSONDecoder().raw_decode(prompt.split(
+                'Other proposed statements, for consistency only (not evidence and not verdict targets):\n', 1)[1])[0]
+            expected = {c['claimId']: c['text'] for c in design_claims()}
+            if kwargs['node'] == 'verify_design_config':
+                from services.deep_research.verification_context import CONFIG_ROLES
+                expected = {key: value for key, value in expected.items() if key in CONFIG_ROLES}
+            supplied = {c['claimId']: c['text'] for c in [*targets, *context]}
+            assert supplied == expected  # Selected definitions remain unchanged.
             assert 'UNRELATED_PAPER_QUOTE' not in prompt
             assert 'fulfillment of its entire' in prompt
             assert 'needs NO quotation' in prompt
             assert 'Be strict: evidence must directly support EVERY clause' not in prompt
-            roles = {c.get('designRole') for c in targets}
             if kwargs['node'] == 'verify_design_config':
                 assert roles == {'groups', 'controls', 'data', 'budget', 'steps', 'metrics'}
             else:
@@ -155,3 +164,22 @@ def test_brief_grounds_metric_scope_in_original_question():
         'measurementScope': [{'domain': 'quality', 'requestExcerpt': '图像质量'}]})}
     make_resolve_brief_node(invoke, update)({'run_id': 'r'})
     assert record['state']['metricDomains'] == ['quality']
+
+
+def test_verifier_receives_current_original_objective_for_initial_and_revised_targets():
+    current = {'question': 'Isolate intervention effects with paired measurements.'}
+    prompts = []
+    claim = {'claimId': 'p', 'kind': 'proposal', 'text': 'Proposed diagnostic.', 'evidenceRefs': []}
+    def invoke(**kwargs):
+        prompts.append((kwargs['node'], kwargs['prompt']))
+        return {'content': json.dumps([{'claimId': 'p', 'status': 'failed', 'reason': 'Incomplete'}])}
+    checker = BudgetedSemanticChecker(invoke, 'r', research_question=lambda: current['question'])
+    checker([claim], [])
+    current['question'] = 'Compare complete pipelines at their native budgets.'
+    checker.check_revisions([claim], [], [])
+    assert 'Isolate intervention effects with paired measurements.' in prompts[0][1]
+    assert 'Compare complete pipelines at their native budgets.' in prompts[1][1]
+    for _, prompt in prompts:
+        assert 'Original research question (user objective, not source evidence)' in prompt
+        assert 'cannot replace that primary comparison' in prompt
+        assert 'different estimand instead' in prompt

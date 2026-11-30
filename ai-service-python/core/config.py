@@ -7,6 +7,7 @@ Usage::
     model = settings.deepseek_model
 """
 from __future__ import annotations
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import Field
@@ -29,10 +30,18 @@ class Settings(BaseSettings):
     deepseek_thinking_type: str = "enabled"
     deepseek_reasoning_effort: str = "high"
     deepseek_timeout_seconds: int = 120
+    deep_research_model_provider: Literal["deepseek", "openai"] = "deepseek"
+    openai_api_key: str = ""
+    deep_research_openai_model: str = "gpt-5.4-mini"
+    deep_research_openai_routine_model: str = "gpt-5.4-mini"
     deep_research_request_timeout_seconds: int = Field(default=180, ge=1, le=360)
+    deep_research_max_pdf_bytes: int = Field(default=32 * 1024 * 1024, ge=1024 * 1024, le=64 * 1024 * 1024)
+    deep_research_http_proxy: str = ""
+    deep_research_deepseek_search_enabled: bool = False
+    deep_research_pinned_pdf_fallback_enabled: bool = True
     pixiu_llm_fixture_path: str = ""
 
-    deepseek_translation_model: str = "deepseek-v4-flash"
+    deepseek_translation_model: str = "deepseek-flash"
     deepseek_translation_temperature: float = 0.1
     deepseek_translation_thinking_type: str | None = None
     deepseek_translation_reasoning_effort: str | None = None
@@ -43,6 +52,8 @@ class Settings(BaseSettings):
     # 改写一变，下游每一个 prompt 都跟着变，LLM 缓存因此完全失效。模型与思考强度
     # 沿用主模型，只改采样温度，分析质量不受影响。
     deepseek_structured_temperature: float = 0.0
+
+    grobid_timeout_seconds: int = Field(default=120, ge=1, le=300)
 
     # ── Logging ────────────────────────────────────────────────────────
     pixiu_log_level: str = "INFO"

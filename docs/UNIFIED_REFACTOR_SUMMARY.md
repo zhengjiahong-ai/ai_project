@@ -13,10 +13,10 @@
 
 最终前端回归59文件、387项测试及19组Node检查通过；类型检查和生产构建通过。服务端、真实论文固定案例及浏览器证据分别记录于以下文档，测试数量不代表任意论文的回答质量保证。
 
-- [阶段0–7完成范围](REFACTOR_DEVELOPMENT_STAGES.md)
+- [阶段0–7完成范围](https://github.com/HrrToT/Pixiu-researchpaper-tutor/blob/e9d6a55e4e8555615ec7b2e5cffa29184b7be45c/docs/REFACTOR_DEVELOPMENT_STAGES.md)
 - [统一任务使用指南](UNIFIED_TASK_GUIDE.md)
-- [交互实现与验收](INTERACTION_IMPLEMENTATION_20261011.md)
-- [批判阅读实现与验收](CRITICAL_READING_IMPLEMENTATION_20261011.md)
-- [前端产品化实现与验收](FRONTEND_PRODUCT_IMPLEMENTATION_20261011.md)
+- [交互实现与验收](https://github.com/HrrToT/Pixiu-researchpaper-tutor/blob/e9d6a55e4e8555615ec7b2e5cffa29184b7be45c/docs/INTERACTION_IMPLEMENTATION_20261011.md)
+- [批判阅读实现与验收](https://github.com/HrrToT/Pixiu-researchpaper-tutor/blob/e9d6a55e4e8555615ec7b2e5cffa29184b7be45c/docs/CRITICAL_READING_IMPLEMENTATION_20261011.md)
+- [前端产品化实现与验收](https://github.com/HrrToT/Pixiu-researchpaper-tutor/blob/e9d6a55e4e8555615ec7b2e5cffa29184b7be45c/docs/FRONTEND_PRODUCT_IMPLEMENTATION_20261011.md)
 
 不提供旧研究项目导入，不要求全量迁移旧资料。完整新手参与者流程和独立Edge恢复按用户要求免验。OCR、整篇多页图文导出和生产托管不在本次范围；构建保留大包体提示及修改文件中的3项Fast Refresh警告。

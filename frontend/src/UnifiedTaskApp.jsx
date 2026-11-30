@@ -1,6 +1,9 @@
+import { useTransitionCue } from './components/useTransitionCue';
+import './WorkbenchMotion.css';
 import React, { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import TaskSwitcher from './components/TaskSwitcher';
 import WorkbenchPopover from './components/WorkbenchPopover';
+import LayoutGlyph from './components/LayoutGlyph';
 import useCompactLayout from './hooks/useCompactLayout';
 import useWorkbenchWidth from './hooks/useWorkbenchWidth';
 import { clamp, DEFAULT_WORKBENCH_LAYOUT, workbenchLayout } from './utils/workbenchLayout';
@@ -14,6 +17,7 @@ import CritiqueContent from './components/CritiqueContent';
 import { critiqueVersion, critiqueMessageIsCurrent, resolveCritiqueFollowup } from './utils/critiqueFollowup';
 import { locatePdfQuote } from './utils/pdfQuoteLocator';
 import PdfViewer from './components/PdfViewer';
+import ExternalResearchReader from './components/ExternalResearchReader';
 import TaskNavigation from './components/TaskNavigation';
 import DocumentActions from './components/DocumentActions';
 import DocumentTitle from './components/DocumentTitle';
@@ -144,6 +148,7 @@ export default function UnifiedTaskApp() {
   const [page, setPage] = useState({ pageIndex: 0, totalPages: 0 });
   const [jump, setJump] = useState({ pageIndex: 0, token: 0, anchorId: null });
   const [selectedDocument, setSelectedDocument] = useState(null);
+  const [externalSource, setExternalSource] = useState(null);
   const [selectedLearning, setSelectedLearning] = useState(null);
   const selectedLearningRef = useRef(null);
   selectedLearningRef.current = selectedLearning;
@@ -343,6 +348,7 @@ export default function UnifiedTaskApp() {
   useEffect(() => { localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout)); }, [layout]);
   useEffect(() => {
     setSelectedDocument(null); setSelectedLearning(null); setRecoveryPreview(null); setDocumentDraft('');
+    setExternalSource(null);
     setLocalError(''); setComposerError(''); setMaterialError(''); setShowProcessingHistory(false);
     setReturnContent(null); setFocusMessage(null);
   }, [activeTaskId]);
@@ -453,6 +459,7 @@ export default function UnifiedTaskApp() {
   const openPaper = useCallback(async (paperId, taskId = activeTaskId) => {
     const task = taskRef.current.get(taskId);
     if (!task?.paperIds.includes(paperId)) throw new Error('这篇论文不属于当前任务');
+    setExternalSource(null);
     setJump({ pageIndex: 0, token: 0, anchorId: null });
     setSelectedDocument(null);
     setSelectedLearning(null);
@@ -652,6 +659,12 @@ export default function UnifiedTaskApp() {
     const source = activeTask?.messages[index];
     if (activeTaskId && source) await updateTask(activeTaskId, task => ({ messages: task.messages.filter(message => source.id ? message.id !== source.id : message !== source) }));
   };
+  const [savedFeedback, setSavedFeedback] = useState(null);
+  useEffect(() => {
+    if (!savedFeedback) return;
+    const timer = setTimeout(() => setSavedFeedback(null), 1800);
+    return () => clearTimeout(timer);
+  }, [savedFeedback]);
   const saveMessage = async (index, asArtifact = true) => {
     const taskId = activeTaskId;
     const source = activeTask?.messages[index];
@@ -683,6 +696,7 @@ export default function UnifiedTaskApp() {
         messages: task.messages.map((message, position) => position === currentIndex ? { ...message, id: messageId, artifactId: saved.id } : message),
       };
     });
+    if (activeTaskIdRef.current === taskId) setSavedFeedback({ taskId, id: saved.id, token: Date.now() });
     return saved.id;
   };
   const createNote = async () => {
@@ -693,6 +707,7 @@ export default function UnifiedTaskApp() {
     if (activeTaskIdRef.current === taskId) openDocument(note, 'notes', true);
   };
   const openDocument = (item, collection = null, startEditing = false) => {
+    setExternalSource(null);
     setRecoveryPreview(null);
     setSelectedLearning(null); setLocalError('');
     const source = collection || (activeTask?.artifacts.includes(item) ? 'artifacts' : 'notes');
@@ -715,17 +730,20 @@ export default function UnifiedTaskApp() {
     patchLayout({ reader: true });
   };
   const openLearningRecord = activity => {
+    setExternalSource(null);
     const view = { kind: 'learning', id: activity.activityId || activity.id };
     setSelectedDocument(null); setRecoveryPreview(null); setLocalError('');
     setSelectedLearning({ taskId: activeTaskId, id: view.id });
     storeView(activeTaskId, view, true); setReturnContent(view); patchLayout({ reader: true });
   };
   const returnToPaper = () => {
+    setExternalSource(null);
     setReturnContent(null);
     setSelectedDocument(null); setSelectedLearning(null); setRecoveryPreview(null); setLocalError('');
     storeView(activeTaskId, { kind: 'paper' });
   };
   const openPreview = record => {
+    setExternalSource(null);
     setSelectedDocument(null); setSelectedLearning(null); setRecoveryPreview(record);
     const view = { kind: 'preview', record };
     storeView(activeTaskId, view, true); setReturnContent(view); patchLayout({ reader: true });
@@ -774,6 +792,8 @@ export default function UnifiedTaskApp() {
   const activeDocument = selectedDocument?.taskId === activeTaskId ? (selectedDocument.id
     ? activeTask?.[selectedDocument.collection]?.find((item) => (item.id || item.artifactId) === selectedDocument.id)
     : activeTask?.[selectedDocument.collection]?.[selectedDocument.index]) : null;
+  const activeExternalSource = externalSource?.taskId === activeTaskId ? externalSource : null;
+  const closeExternalSource = () => { setExternalSource(null); readerRef.current?.focus(); };
   const selectedDocumentKey = selectedDocument ? documentDraftKey(selectedDocument) : null;
   const activeLearning = selectedLearning?.taskId === activeTaskId
     ? savedLearningActivities.find(item => (item.activityId || item.id) === selectedLearning.id)
@@ -911,6 +931,13 @@ export default function UnifiedTaskApp() {
     } finally { setRestoringDocument(false); }
   };
   const jumpToSource = async (source) => {
+    if (['arxiv', 'external', 'external_academic'].includes(source?.sourceKind)) {
+      if (source.researchTaskId !== activeTaskId || !source.researchRunId || !source.sourceId) return false;
+      setExternalSource({ ...source, taskId: activeTaskId, runId: source.researchRunId });
+      patchLayout({ reader: true }); setCompactPane('reader'); setCompactNavigation(false);
+      return true;
+    }
+    setExternalSource(null);
     const targetPaperId = source?.pdfId || source?.sourcePdfId || activeTask?.focusedPaperId;
     if (!targetPaperId || !activeTask?.paperIds.includes(targetPaperId)) return false;
     let index = Number(source.pageIndex ?? source.sourcePageIndex);
@@ -939,7 +966,7 @@ export default function UnifiedTaskApp() {
     if (targetPaperId !== activeTask.focusedPaperId) await openPaper(targetPaperId);
     if (activeTaskIdRef.current !== activeTaskId) return false;
     setReturnContent(sourceReturn);
-    if (Number.isInteger(index) && index >= 0) setJump({ taskId: activeTaskId, pdfId: targetPaperId, pageIndex: index, token: Date.now(), anchorId: source.sourceAnchorId || source.sectionId || null });
+    if (Number.isInteger(index) && index >= 0) setJump({ taskId: activeTaskId, pdfId: targetPaperId, pageIndex: index, token: Date.now(), anchorId: source.sourceAnchorId || source.sectionId || null, citation: true });
     patchLayout({ reader: true });
     return true;
   };
@@ -1076,6 +1103,11 @@ export default function UnifiedTaskApp() {
   const pendingOperations = Object.values(learning.operations.records).filter(record => record.taskId === activeTaskId && !record.retriedBy
     && ['queued', 'running', 'unknown', 'awaiting_submission', 'cancelling'].includes(record.status));
   const currentLearning = activeTask?.activeActivity;
+  const learningCue = useTransitionCue(`${activeTaskId}:${currentLearning?.activityId}`, JSON.stringify([
+    currentLearning?.status, currentLearning?.concepts?.map(item => [item.id, item.status, item.question]), learning.completionSuggested,
+  ]));
+  const recordCue = useTransitionCue(activeTaskId, JSON.stringify(savedLearningActivities.map(item => [item.activityId || item.id, item.status])));
+  const layoutCue = useTransitionCue(activeTaskId, JSON.stringify([layout.navigation, layout.reader, layout.chat, compactPane]));
   const learningPaperIds = currentLearning?.snapshot?.paperIds || currentLearning?.paperIds || (currentLearning?.pdfId ? [currentLearning.pdfId] : []);
   let submittingLearningAnswer = currentLearning?.status === 'active' && learning.inputMode === 'answer'
     && !resolveConversationIntent(composerDraft).skill && critiqueSelection?.taskId !== activeTaskId;
@@ -1088,7 +1120,7 @@ export default function UnifiedTaskApp() {
     } catch { submittingLearningAnswer = false; }
   }
   const learningQuestionMessage = currentLearning?.status === 'active' && timeline.findLast(message => message.role !== 'user' && message.context?.activityId === currentLearning.activityId);
-  const learningActions = currentLearning?.status === 'active' && <div className="unified-learning-question-actions" role="group" aria-label="学习问题操作">
+  const learningActions = currentLearning?.status === 'active' && <div className="unified-learning-question-actions" data-motion-cue={learningCue} role="group" aria-label="学习问题操作">
     {!learning.completionSuggested && <button type="button" disabled={learning.busyTasks[activeTaskId]} onClick={() => { learning.setInputMode('answer'); locateLearning(currentLearning); }}>回答这道题</button>}
     <WorkbenchPopover label="学习帮助">{close => <>{[['hint', '给我提示'], ['remediate', '补充基础'], ['retry', '重新回答'], ['skip', '跳过本题'], ['pause', '暂停学习'], ['finish', '结束学习']].map(([action, label]) => <button type="button" key={action} disabled={learning.busyTasks[activeTaskId]} onClick={() => { learning.act(activeTask, action); close(); }}>{label}</button>)}</>}</WorkbenchPopover>
     {learning.completionSuggested && <button type="button" disabled={learning.busyTasks[activeTaskId]} onClick={() => learning.act(activeTask, 'finish')}>完成本轮学习</button>}
@@ -1117,7 +1149,7 @@ export default function UnifiedTaskApp() {
         onAction={research.action} onJumpToSource={jumpToSource} onOpenReport={openReport} onAddSource={handleAddSource} />}
       {record && record.status !== 'succeeded' && !record.retriedBy && !run && <OperationRecord record={record} showQuestion={false} {...operationControls} />}
       {learningQuestionMessage && message.orderIndex === learningQuestionMessage.orderIndex && learningActions}
-      {history && <button type="button" className="unified-record-entry" onClick={() => openLearningRecord(history)}>{history.mode === 'quiz' ? '自测' : '精读'}{history.status === 'paused' ? '已暂停' : '已结束'} · 查看记录</button>}
+      {history && <button type="button" className="unified-record-entry" data-motion-cue={recordCue && history.status === 'finished' && (history.activityId || history.id) === (currentLearning?.activityId || currentLearning?.id || savedLearningActivities.at(-1)?.activityId || savedLearningActivities.at(-1)?.id)} onClick={() => openLearningRecord(history)}>{history.mode === 'quiz' ? '自测' : '精读'}{history.status === 'paused' ? '已暂停' : '已结束'} · 查看记录</button>}
     </>;
   };
   const currentActivityBar = activityEntries.length > 0 ? <div className="unified-current-activity" aria-label="当前活动">
@@ -1185,10 +1217,10 @@ export default function UnifiedTaskApp() {
         <TaskDraftRecovery taskId={activeTaskId} refreshKey={workspace.error || localError} onCreateTask={createTask} />
       </TaskSwitcher>
       <div className="unified-header-spacer" />
-      <WorkbenchPopover label="布局" className="unified-layout-picker" trigger={<span className={`unified-layout-glyph layout-${compact ? compactPane : layout.reader && layout.chat ? 'split' : layout.reader ? 'reader' : 'chat'}`} aria-hidden="true"><i /><i /></span>}>
-        {close => <><div className="workbench-menu-caption">切换布局</div>{[['split', '阅读与对话'], ['reader', '仅阅读'], ['chat', '仅对话']].filter(([mode]) => !compact || mode !== 'split').map(([mode, label]) => <button type="button" key={mode} aria-pressed={(compact ? compactPane : layout.reader && layout.chat ? 'split' : layout.reader ? 'reader' : 'chat') === mode} onClick={() => { setMode(mode); close(); }}><span className={`unified-layout-glyph layout-${mode}`} aria-hidden="true"><i /><i /></span><span>{label}</span></button>)}
+      <WorkbenchPopover label="布局" className="unified-layout-picker" trigger={<LayoutGlyph mode={compact ? compactPane : layout.reader && layout.chat ? 'split' : layout.reader ? 'reader' : 'chat'} />}>
+        {close => <><div className="workbench-menu-caption">切换布局</div>{[['split', '阅读与对话'], ['reader', '仅阅读'], ['chat', '仅对话']].filter(([mode]) => !compact || mode !== 'split').map(([mode, label]) => <button type="button" key={mode} aria-pressed={(compact ? compactPane : layout.reader && layout.chat ? 'split' : layout.reader ? 'reader' : 'chat') === mode} onClick={() => { setMode(mode); close(); }}><LayoutGlyph mode={mode} /><span>{label}</span></button>)}
           {!compact && width < 1360 && <button type="button" disabled={!viewLayout.canPinNavigation} aria-pressed={layout.navPinnedMedium}
-            onClick={() => { patchLayout({ navPinnedMedium: !layout.navPinnedMedium, navigation: true }); close(); }}>{layout.navPinnedMedium ? '导航按需展开' : '固定导航'}</button>}
+            onClick={() => { patchLayout({ navPinnedMedium: !layout.navPinnedMedium, navigation: true }); close(); }}><LayoutGlyph mode="navigation" unpin={layout.navPinnedMedium} /><span>{layout.navPinnedMedium ? '导航按需展开' : '固定导航'}</span></button>}
           </>}
       </WorkbenchPopover>
       <button type="button" className="workbench-popover-trigger" onClick={toggleTheme} title={theme === 'dark' ? '切换为浅色外观' : '切换为深色外观'} aria-label={theme === 'dark' ? '切换为浅色外观' : '切换为深色外观'}>
@@ -1200,7 +1232,7 @@ export default function UnifiedTaskApp() {
       <button type="button" ref={compactReaderButton} aria-pressed={compactPane === 'reader'} onClick={() => { setCompactPane('reader'); setCompactNavigation(false); }}>阅读</button>
       <button type="button" aria-pressed={compactPane === 'chat'} onClick={() => { setCompactPane('chat'); setCompactNavigation(false); }}>对话</button>
     </div>}
-    <main className="unified-main" data-compact-pane={compactPane} data-navigation-drawer={viewLayout.drawer ? 'true' : undefined} data-drawer-open={drawerOpen ? 'true' : undefined} onKeyDown={event => {
+    <main className="unified-main" data-layout-cue={layoutCue} data-compact-pane={compactPane} data-navigation-drawer={viewLayout.drawer ? 'true' : undefined} data-drawer-open={drawerOpen ? 'true' : undefined} onKeyDown={event => {
       if (event.key === 'Escape' && drawerOpen) { event.preventDefault(); closeNavigation(); }
       if (event.key === 'Tab' && drawerOpen) {
         const items = [...(navigationRef.current?.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), summary, [tabindex="0"]') || [])].filter(node => node.getClientRects().length);
@@ -1211,7 +1243,7 @@ export default function UnifiedTaskApp() {
       {drawerOpen && <button type="button" tabIndex={-1} className="unified-navigation-backdrop" aria-label="关闭任务导航" onClick={() => closeNavigation()} />}
       <div id="unified-navigation" ref={navigationRef} role={drawerOpen ? 'dialog' : undefined} aria-modal={drawerOpen ? true : undefined} aria-label={drawerOpen ? '任务与材料' : undefined}
         className={`unified-task-nav ${compact && !drawerOpen ? 'unified-compact-hidden' : ''}`} style={{ width: viewLayout.navigation ? viewLayout.navWidth : 48 }}>
-        <TaskNavigation tasks={tasks} activeTask={activeTask} papers={papers} collapsed={!viewLayout.navigation && !drawerOpen} onToggle={() => {
+        <TaskNavigation savedFeedback={savedFeedback?.taskId === activeTaskId ? savedFeedback : null} tasks={tasks} activeTask={activeTask} papers={papers} collapsed={!viewLayout.navigation && !drawerOpen} onToggle={() => {
           if (viewLayout.drawer) { if (drawerOpen) closeNavigation(); else setCompactNavigation(true); }
           else patchLayout({ navigation: !layout.navigation });
         }}
@@ -1232,14 +1264,15 @@ export default function UnifiedTaskApp() {
         event.preventDefault();
         patchLayout({ navWidth: event.key === 'Home' ? 200 : event.key === 'End' ? Math.min(320, width - 832) : clamp(viewLayout.navWidth + steps[event.key], 200, Math.min(320, width - 832)) });
       }} />}
-      <section ref={readerRef} className={`unified-reader ${!layout.reader ? 'unified-desktop-hidden' : ''}`} inert={drawerOpen ? true : undefined} style={{ flexBasis: layout.chat ? `${viewLayout.readerPercent}%` : '100%' }} aria-label="论文与成果">
+      <section ref={readerRef} tabIndex={-1} className={`unified-reader ${!layout.reader ? 'unified-desktop-hidden' : ''}`} inert={drawerOpen ? true : undefined} style={{ flexBasis: layout.chat ? `${viewLayout.readerPercent}%` : '100%' }} aria-label="论文与成果">
         <div className="unified-pane-head">
           <BookOpen size={17} />
-          {activeDocument ? <strong>{selectedDocument.collection === 'notes' ? '笔记' : '成果'}</strong> : <strong title={focusedPaperId ? getPaperTitle(papers, focusedPaperId) : ''}>{preview ? preview.kind === 'research.report' ? '研究报告' : '已生成结果' : activeLearning ? '学习记录' : focusedPaperId ? shortPaperTitle(papers, focusedPaperId) : '阅读区'}</strong>}
-          {(activeDocument || activeLearning || preview) && focusedPaperId && <button type="button" onClick={returnToPaper}>查看原文</button>}
-          {documentActions}
-          {!activeDocument && !activeLearning && !preview && returnContent && <button type="button" onClick={() => { if (!reopenContent(returnContent)) setLocalError('这份记录已移动或暂不可用。'); }}>{returnContent.kind === 'learning' ? '返回学习记录' : returnContent.collection === 'notes' ? '返回笔记' : '返回成果'}</button>}
-          {!activeDocument && !activeLearning && !preview && paperView.url && <div className="unified-translation-modes" role="group" aria-label="翻译视图">
+          {activeExternalSource ? <><strong>外部论文预览</strong><button type="button" onClick={closeExternalSource}>关闭预览</button></>
+            : activeDocument ? <strong>{selectedDocument.collection === 'notes' ? '笔记' : '成果'}</strong> : <strong title={focusedPaperId ? getPaperTitle(papers, focusedPaperId) : ''}>{preview ? preview.kind === 'research.report' ? '研究报告' : '已生成结果' : activeLearning ? '学习记录' : focusedPaperId ? shortPaperTitle(papers, focusedPaperId) : '阅读区'}</strong>}
+          {!activeExternalSource && (activeDocument || activeLearning || preview) && focusedPaperId && <button type="button" onClick={returnToPaper}>查看原文</button>}
+          {!activeExternalSource && documentActions}
+          {!activeExternalSource && !activeDocument && !activeLearning && !preview && returnContent && <button type="button" onClick={() => { if (!reopenContent(returnContent)) setLocalError('这份记录已移动或暂不可用。'); }}>{returnContent.kind === 'learning' ? '返回学习记录' : returnContent.collection === 'notes' ? '返回笔记' : '返回成果'}</button>}
+          {!activeExternalSource && !activeDocument && !activeLearning && !preview && paperView.url && <div className="unified-translation-modes" role="group" aria-label="翻译视图">
             <button type="button" className={translationMode === 'original' ? 'active' : ''} onClick={() => setTranslationMode('original')}>原文</button>
             <button type="button" title={['success','partial'].includes(currentTranslationPage?.status) ? '查看已保存译文' : currentTranslationPage?.status === 'error' ? '查看翻译状态，重试需手动操作' : '打开后翻译当前页'} className={translationMode === 'translation' ? 'active' : ''} onClick={() => setTranslationMode('translation')}>译文</button>
             <button type="button" title={['success','partial'].includes(currentTranslationPage?.status) ? '对照原文与已保存译文' : '对照原文并翻译当前页'} className={translationMode === 'parallel' ? 'active' : ''} onClick={() => setTranslationMode('parallel')}>对照</button>
@@ -1247,18 +1280,23 @@ export default function UnifiedTaskApp() {
           <button type="button" className="unified-pane-hide" title="向左收起阅读区" onClick={() => patchLayout({ reader: false, chat: true, mode: 'chat' })} aria-label="收起阅读区"><PanelLeftClose size={16} /></button>
         </div>
         {localError && <div className="unified-inline-error workbench-reader-error" role="alert"><span>{localError}</span><button type="button" onClick={() => setLocalError('')}>收起</button></div>}
-        {narrowParallel && !activeDocument && !activeLearning && !preview && paperView.url && <div className="unified-translation-narrow" role="group" aria-label="同页对照">
+        {narrowParallel && !activeExternalSource && !activeDocument && !activeLearning && !preview && paperView.url && <div className="unified-translation-narrow" role="group" aria-label="同页对照">
           <span>空间较窄，切换同页原文与译文</span>
           <button type="button" aria-pressed={narrowTranslationSide === 'original'} onClick={() => setNarrowTranslationSide('original')}>看原文</button>
           <button type="button" aria-pressed={narrowTranslationSide === 'translation'} onClick={() => setNarrowTranslationSide('translation')}>看译文</button>
           {!compact && layout.chat && <button type="button" onClick={() => setMode('reader')}>仅阅读</button>}
         </div>}
         <div className="unified-reader-body">
-        {preview ? <div className="unified-document" ref={contentScrollRef} onScroll={saveContentPosition} aria-label="查看已生成结果">
+        {activeExternalSource ? <ExternalResearchReader key={JSON.stringify([activeExternalSource.taskId, activeExternalSource.runId, activeExternalSource.sourceId, activeExternalSource.pageIndex])}
+          source={activeExternalSource} taskPaperIds={activeTask.paperIds} theme={theme} onClose={closeExternalSource} onAddSource={handleAddSource}
+          onOpenPaper={async (paperId, pageIndex) => { const taskId = activeTaskId; await openPaper(paperId, taskId);
+            if (activeTaskIdRef.current === taskId) setJump({ taskId, pdfId: paperId, pageIndex, token: Date.now(), anchorId: null }); }} />
+        : preview ? <div className="unified-document" ref={contentScrollRef} onScroll={saveContentPosition} aria-label="查看已生成结果">
           {!['research.report', 'paper.overview'].includes(preview.kind) && <div className="unified-document-toolbar"><button type="button" disabled={savingRecovery || (preview.paperIds || preview.result?.materialScope?.allowedPaperIds || []).some(id => !activeTask.paperIds.includes(id))} onClick={recoverResult}><Save size={15} /> {savingRecovery ? '正在保存…' : '保存为成果'}</button></div>}
           <p>{preview.kind === 'paper.overview' ? '论文概览' : preview.kind === 'research.report' ? '研究报告预览' : '保存完整结果，保留当前学习位置。'}</p>
           {(preview.paperIds || preview.result?.materialScope?.allowedPaperIds || []).some(id => !activeTask.paperIds.includes(id)) && <p role="status">请先恢复原请求材料，再保存成果。</p>}
           <div className="unified-document-preview"><CritiqueContent key={contentPositionKey} value={preview.result || {}} target="artifact" papers={papers} storageKey={contentPositionKey}
+            researchContext={{ taskId: activeTaskId, runId: preview.kind === 'research.report' ? preview.requestId : null }}
             text={preview.result?.artifact?.text || preview.result?.message || preview.result?.reply} onJumpToSource={jumpToSource} /></div>
           <CollapsedSources key={contentPositionKey} storageKey={`${contentPositionKey}:sources`} value={{ sources: preview.result?.sources || [] }} onJumpToSource={jumpToSource} />
         </div> : activeLearning ? <div className="unified-document" ref={contentScrollRef} onScroll={saveContentPosition}>
@@ -1291,6 +1329,7 @@ export default function UnifiedTaskApp() {
           }} />
           <details className="unified-document-edit-preview"><summary>预览</summary><MarkdownContent>{documentDraft || '（空白正文）'}</MarkdownContent></details>
           </> : <article className="unified-document-body" aria-label="成果正文"><CritiqueContent key={contentPositionKey} papers={papers} storageKey={contentPositionKey}
+            researchContext={{ taskId: activeTaskId, runId: activeDocument.sourceRunId || activeDocument.sourceResearchId }}
             value={{ ...activeDocument, edited: activeDocument.edited || documentDirty }} target="artifact"
             text={documentDraft || '（空白正文）'} onJumpToSource={jumpToSource}
             onFollowup={issueId => selectCritiqueIssue(activeDocument.id || activeDocument.artifactId, issueId)} /></article>}
@@ -1329,6 +1368,7 @@ export default function UnifiedTaskApp() {
                 const note = selectionNote(payload, paperView.id, makeId());
                 await updateTask(activeTaskId, task => ({ notes: [...task.notes, note] }));
               }}
+              citationFocusToken={jump.citation && jump.pdfId === paperView.id && jump.taskId === activeTaskId ? jump.token : 0}
               targetPageIndex={jump.pdfId === paperView.id && jump.taskId === activeTaskId ? jump.pageIndex : initialPaperPage} targetPageJumpToken={jump.pdfId === paperView.id && jump.taskId === activeTaskId ? jump.token : 0} focusedSourceAnchorId={jump.pdfId === paperView.id && jump.taskId === activeTaskId ? jump.anchorId : null} focusedSourceAnchorToken={jump.pdfId === paperView.id && jump.taskId === activeTaskId ? jump.token : 0} /></div>
             {displayedTranslationMode !== 'original' && <div className="unified-translation"><TranslationPanel pdfId={paperView.id} fileUrl={paperView.url} pdfFileName={getPaperTitle(papers, paperView.id)} currentPage={page.pageIndex}
               pageData={currentTranslationPage?.status === 'translating' ? { ...currentTranslationPage, status: 'loading' } : currentTranslationPage}
@@ -1342,7 +1382,7 @@ export default function UnifiedTaskApp() {
               <p>{activeTask?.paperIds.length ? '在左侧选择论文；对话可以使用当前任务的全部材料。' : '上传 PDF 后即可阅读，再从对话中精读、补课或自测。'}</p>
               {uploading ? <p role="status">正在上传论文，请稍候…</p> : <button type="button" disabled={workspace.ready === false} onClick={() => activeTask?.paperIds.length ? openPaper(activeTask.paperIds[0]) : fileInputRef.current?.click()}>{activeTask?.paperIds.length ? '打开任务论文' : '上传论文'}</button>}
             </div>}
-        {paperView.url && <PaperPageNavigation pageIndex={page.pageIndex} totalPages={page.totalPages} onJump={goToPage} />}
+        {!activeExternalSource && paperView.url && <PaperPageNavigation pageIndex={page.pageIndex} totalPages={page.totalPages} onJump={goToPage} />}
         </div>
         </div>
       </section>
@@ -1354,7 +1394,7 @@ export default function UnifiedTaskApp() {
         patchLayout({ readerPercent });
       }} />}
       <section className={`unified-chat ${!layout.chat ? 'unified-desktop-hidden' : ''}`} inert={drawerOpen ? true : undefined} style={{ flexBasis: layout.reader ? `${100 - viewLayout.readerPercent}%` : '100%' }} aria-label="任务对话">
-        {activeTask ? <ChatPanel key={activeTaskId} conversationId={activeTaskId}
+        {activeTask ? <ChatPanel transitioningMessageId={learningCue ? learningQuestionMessage?.id : null} key={activeTaskId} conversationId={activeTaskId}
           showHeader onCollapse={() => patchLayout({ chat: false, reader: true, mode: 'reader' })}
           starterPrompts={currentLearning?.status === 'active' ? [
             { label: learning.completionSuggested ? '完成本轮学习' : '回到学习问题', text: '', onSelect: () => learning.completionSuggested ? learning.act(activeTask, 'finish') : locateLearning(currentLearning) },

@@ -1,6 +1,15 @@
 """Pure report templates and structured output validation; graph.py owns model calls."""
 from typing import Any
 
+SCIENTIFIC_TERMINOLOGY = '''Keep source variables and causal direction in Chinese:
+opacity alpha=不透明度α; increasing it reduces transparency (1-alpha), never 提高透明度.
+Optimizing opacity may raise OR lower alpha. Use 不透明度 explicitly in proposals too.
+Discrete sampling/index steps are non-differentiable; distinguish them from surrogate
+or coupled gradient paths. "Making sampling differentiable" alone does not give the
+index ordinary derivatives. Describe only the actual path supported by supplied
+detailed evidence, not a stronger shortcut. Author intuitive cases are conditional,
+not guarantees about every update.'''
+
 OUTPUT_KIND_SECTIONS = {
     "direction_survey": ["核心判断", "方法脉络", "代表工作", "关键争议", "推荐阅读顺序"],
     "paper_comparison": ["比较结论", "共同维度表", "差异原因", "选用条件"],
