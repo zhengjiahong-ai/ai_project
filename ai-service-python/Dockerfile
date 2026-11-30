@@ -13,7 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN pip install --upgrade pip setuptools wheel
 
 # 安装依赖
-COPY requirements.txt .
+COPY requirements.txt requirements-deep-research.lock ./
 RUN pip install --no-cache-dir -r requirements.txt \
     -i https://pypi.tuna.tsinghua.edu.cn/simple
 
@@ -25,5 +25,5 @@ EXPOSE 8000
 # 启动 FastAPI。容器内禁用 --reload，避免 watchfiles 扫描 bind mount 中的残留临时目录后崩溃。
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
 
-ENV CHROMA_DB_DIR=/app/chroma_data
+ENV CHROMA_DB_PATH=/app/chroma_data
 RUN mkdir -p /app/chroma_data
